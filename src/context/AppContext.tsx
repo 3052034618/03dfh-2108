@@ -1,7 +1,42 @@
-import { createContext, useContext, useState, useCallback } from 'react';
+import { createContext, useContext, useState, useCallback, useEffect } from 'react';
 import type { ReactNode } from 'react';
 import type { Session, PlayerRegistration, WaitlistPlayer, RegistrationStatus } from '../types';
 import { mockSessions, mockRegistrations, mockWaitlist } from '../data/mockData';
+
+const STORAGE_KEYS = {
+  sessions: 'xunben_sessions',
+  registrations: 'xunben_registrations',
+  waitlist: 'xunben_waitlist',
+  initialized: 'xunben_initialized',
+};
+
+function loadFromStorage<T>(key: string, fallback: T): T {
+  try {
+    const stored = localStorage.getItem(key);
+    if (stored) {
+      return JSON.parse(stored) as T;
+    }
+  } catch {
+    // ignore parse errors
+  }
+  return fallback;
+}
+
+function saveToStorage<T>(key: string, data: T): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(data));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function getInitialData<T>(key: string, fallback: T): T {
+  const initialized = localStorage.getItem(STORAGE_KEYS.initialized);
+  if (initialized) {
+    return loadFromStorage(key, fallback);
+  }
+  return fallback;
+}
 
 interface AppContextType {
   sessions: Session[];
@@ -15,18 +50,29 @@ interface AppContextType {
   deleteRegistration: (id: string) => void;
   addWaitlistPlayer: (player: Omit<WaitlistPlayer, 'id' | 'createdAt' | 'invitedSessions'>) => void;
   inviteWaitlistPlayer: (playerId: string, sessionId: string) => void;
+  batchInviteWaitlistPlayers: (playerIds: string[], sessionId: string) => void;
   getSessionById: (id: string) => Session | undefined;
   getRegistrationsBySession: (sessionId: string) => PlayerRegistration[];
   getConfirmedCount: (sessionId: string) => number;
   getSessionStatus: (sessionId: string) => Session['status'];
+  getRoleFillingInfo: (sessionId: string) => { role: string; need: number; has: number; players: { name: string; role: string }[] }[];
+  resetToMockData: () => void;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
 export function AppProvider({ children }: { children: ReactNode }) {
-  const [sessions, setSessions] = useState<Session[]>(mockSessions);
-  const [registrations, setRegistrations] = useState<PlayerRegistration[]>(mockRegistrations);
-  const [waitlist, setWaitlist] = useState<WaitlistPlayer[]>(mockWaitlist);
+  const [sessions, setSessions] = useState<Session[]>(() => getInitialData(STORAGE_KEYS.sessions, mockSessions));
+  const [registrations, setRegistrations] = useState<PlayerRegistration[]>(() => getInitialData(STORAGE_KEYS.registrations, mockRegistrations));
+  const [waitlist, setWaitlist] = useState<WaitlistPlayer[]>(() => getInitialData(STORAGE_KEYS.waitlist, mockWaitlist));
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.initialized, 'true');
+  }, []);
+
+  useEffect(() => { saveToStorage(STORAGE_KEYS.sessions, sessions); }, [sessions]);
+  useEffect(() => { saveToStorage(STORAGE_KEYS.registrations, registrations); }, [registrations]);
+  useEffect(() => { saveToStorage(STORAGE_KEYS.waitlist, waitlist); }, [waitlist]);
 
   const addSession = useCallback((sessionData: Omit<Session, 'id' | 'createdAt' | 'shareToken' | 'status'>) => {
     const newSession: Session = {
@@ -77,11 +123,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const inviteWaitlistPlayer = useCallback((playerId: string, sessionId: string) => {
-    setWaitlist(prev => prev.map(p => 
-      p.id === playerId 
-        ? { ...p, invitedSessions: [...p.invitedSessions, sessionId] }
+    setWaitlist(prev => prev.map(p =>
+      p.id === playerId
+        ? { ...p, invitedSessions: [...new Set([...p.invitedSessions, sessionId])] }
         : p
     ));
+  }, []);
+
+  const batchInviteWaitlistPlayers = useCallback((playerIds: string[], sessionId: string) => {
+    setWaitlist(prev => prev.map(p => {
+      if (playerIds.includes(p.id)) {
+        return { ...p, invitedSessions: [...new Set([...p.invitedSessions, sessionId])] };
+      }
+      return p;
+    }));
   }, []);
 
   const getSessionById = useCallback((id: string) => {
@@ -102,7 +157,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const session = sessions.find(s => s.id === sessionId);
     if (!session) return '招募中';
     if (session.status === '已取消' || session.status === '已结束') return session.status;
-    
     const confirmed = getConfirmedCount(sessionId);
     if (confirmed >= session.totalPlayers) return '已满';
     if (confirmed === 0) return '招募中';
@@ -110,6 +164,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (confirmed < session.totalPlayers - 3) return '待补位';
     return '差几人';
   }, [sessions, getConfirmedCount]);
+
+  const getRoleFillingInfo = useCallback((sessionId: string) => {
+    const session = sessions.find(s => s.id === sessionId);
+    if (!session) return [];
+    const regs = registrations.filter(r => r.sessionId === sessionId && (r.status === '已确认' || r.status === '已付定金'));
+    return session.roleSlots.map(slot => {
+      const playersInSlot = regs.filter(r => r.assignedRole === slot.roleType || (!r.assignedRole && r.preferredRoles.includes(slot.roleType)));
+      return {
+        role: slot.roleType,
+        need: slot.count,
+        has: playersInSlot.length,
+        players: playersInSlot.map(r => ({ name: r.playerName, role: r.assignedRole || r.preferredRoles[0] || '未分配' })),
+      };
+    });
+  }, [sessions, registrations]);
+
+  const resetToMockData = useCallback(() => {
+    setSessions(mockSessions);
+    setRegistrations(mockRegistrations);
+    setWaitlist(mockWaitlist);
+  }, []);
 
   return (
     <AppContext.Provider value={{
@@ -124,10 +199,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       deleteRegistration,
       addWaitlistPlayer,
       inviteWaitlistPlayer,
+      batchInviteWaitlistPlayers,
       getSessionById,
       getRegistrationsBySession,
       getConfirmedCount,
       getSessionStatus,
+      getRoleFillingInfo,
+      resetToMockData,
     }}>
       {children}
     </AppContext.Provider>
