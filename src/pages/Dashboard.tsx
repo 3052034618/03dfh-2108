@@ -1,12 +1,20 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
-import { statusColors, roleColors } from '../data/mockData';
-import { Calendar, MapPin, User, Clock, Plus, X, Users, ChevronRight, RotateCcw } from 'lucide-react';
+import { statusColors, roleColors, inviteStatusColors } from '../data/mockData';
+import { Calendar, MapPin, User, Clock, Plus, X, Users, ChevronRight, RotateCcw, Eye, CheckCircle, XCircle } from 'lucide-react';
 import type { Session } from '../types';
 
 export default function Dashboard() {
-  const { sessions, getConfirmedCount, getSessionStatus, getRegistrationsBySession, getRoleFillingInfo, waitlist, resetToMockData } = useApp();
+  const {
+    sessions,
+    getConfirmedCount,
+    getSessionStatus,
+    getRegistrationsBySession,
+    getRoleFillingInfo,
+    getInviteRecordsBySession,
+    resetToMockData,
+  } = useApp();
   const [selectedDate, setSelectedDate] = useState<string>(() => {
     const today = new Date();
     return today.toISOString().split('T')[0];
@@ -33,17 +41,8 @@ export default function Dashboard() {
   }, [sessions, dates]);
 
   const getRoleGapInfo = (session: Session) => {
-    const registrations = getRegistrationsBySession(session.id);
-    const confirmed = registrations.filter(r => r.status === '已确认' || r.status === '已付定金');
-    const roleCounts: Record<string, number> = {};
-    session.roleSlots.forEach(slot => { roleCounts[slot.roleType] = 0; });
-    confirmed.forEach(reg => {
-      if (reg.assignedRole) { roleCounts[reg.assignedRole] = (roleCounts[reg.assignedRole] || 0) + 1; }
-      else if (reg.preferredRoles.length > 0) { const role = reg.preferredRoles[0]; roleCounts[role] = (roleCounts[role] || 0) + 1; }
-    });
-    const gaps: { role: string; need: number; has: number }[] = [];
-    session.roleSlots.forEach(slot => { const has = roleCounts[slot.roleType] || 0; if (has < slot.count) { gaps.push({ role: slot.roleType, need: slot.count, has }); } });
-    return gaps;
+    const filling = getRoleFillingInfo(session.id);
+    return filling.filter(f => f.has < f.need);
   };
 
   const formatDateLabel = (dateStr: string) => {
@@ -60,10 +59,9 @@ export default function Dashboard() {
   const detailSession = detailSessionId ? sessions.find(s => s.id === detailSessionId) : null;
   const detailFilling = detailSessionId ? getRoleFillingInfo(detailSessionId) : [];
   const detailRegs = detailSessionId ? getRegistrationsBySession(detailSessionId) : [];
-  const detailConfirmed = detailRegs.filter(r => r.status === '已确认' || r.status === '已付定金');
-  const detailInvitedFromWaitlist = detailSessionId
-    ? waitlist.filter(w => w.invitedSessions.includes(detailSessionId))
-    : [];
+  const detailConfirmed = detailRegs.filter(r => r.status === '已确认' || r.status === '已付定金' || r.status === '候补');
+  const detailUnassigned = detailConfirmed.filter(r => !r.assignedRole);
+  const detailInviteRecords = detailSessionId ? getInviteRecordsBySession(detailSessionId) : [];
 
   return (
     <div className="p-6">
@@ -203,7 +201,7 @@ export default function Dashboard() {
         </div>
 
         {detailSession && (
-          <div className="w-[380px] flex-shrink-0 space-y-4">
+          <div className="w-[400px] flex-shrink-0 space-y-4 max-h-[calc(100vh-160px)] overflow-y-auto scrollbar-thin pr-1">
             <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
               <div className="flex items-center justify-between p-4 border-b border-slate-200 bg-slate-50">
                 <h3 className="font-semibold text-slate-900">缺口详情</h3>
@@ -233,6 +231,19 @@ export default function Dashboard() {
                     <span className="text-sm font-bold text-slate-900">{detailConfirmed.length}/{detailSession.totalPlayers}</span>
                   </div>
                 </div>
+
+                {detailUnassigned.length > 0 && (
+                  <div className="mb-4 p-3 bg-yellow-50 border border-yellow-200 rounded-lg">
+                    <p className="text-sm text-yellow-800 font-medium">⚠️ 有 {detailUnassigned.length} 人待分配角色</p>
+                    <div className="mt-1.5 flex flex-wrap gap-1">
+                      {detailUnassigned.map(r => (
+                        <span key={r.id} className="px-2 py-0.5 bg-yellow-100 text-yellow-800 text-xs rounded border border-yellow-300">
+                          {r.playerName}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 <h5 className="text-sm font-semibold text-slate-700 mb-3">角色占位情况</h5>
                 <div className="space-y-3">
@@ -277,28 +288,40 @@ export default function Dashboard() {
               </div>
             </div>
 
-            {detailInvitedFromWaitlist.length > 0 && (
+            {detailInviteRecords.length > 0 && (
               <div className="bg-white rounded-xl border border-slate-200 p-4">
                 <h5 className="text-sm font-semibold text-slate-700 mb-3 flex items-center gap-2">
                   <Users className="w-4 h-4 text-primary-500" />
                   候补拉人进展
                 </h5>
-                <p className="text-xs text-slate-500 mb-3">已从候补池邀请 {detailInvitedFromWaitlist.length} 人</p>
-                <div className="space-y-2">
-                  {detailInvitedFromWaitlist.map(player => (
-                    <div key={player.id} className="flex items-center gap-3 p-2 bg-primary-50 rounded-lg">
+                <div className="grid grid-cols-4 gap-2 mb-3 text-center">
+                  {(['已邀请', '已读', '已确认', '已拒绝'] as const).map(status => (
+                    <div key={status} className="py-2 rounded-lg bg-slate-50">
+                      <p className="text-base font-bold text-slate-700">{detailInviteRecords.filter(r => r.record.status === status).length}</p>
+                      <p className="text-[10px] text-slate-500">{status}</p>
+                    </div>
+                  ))}
+                </div>
+                <div className="space-y-2 max-h-60 overflow-y-auto">
+                  {detailInviteRecords.map(({ player, record }) => (
+                    <div key={player.id} className="flex items-center gap-3 p-2 rounded-lg bg-slate-50">
                       <div className="w-7 h-7 rounded-full bg-primary-200 flex items-center justify-center flex-shrink-0">
                         <span className="text-primary-700 font-semibold text-xs">{player.playerName.charAt(0)}</span>
                       </div>
                       <div className="flex-1 min-w-0">
-                        <p className="text-sm font-medium text-slate-900">{player.playerName}</p>
+                        <p className="text-sm font-medium text-slate-900 truncate">{player.playerName}</p>
                         <div className="flex gap-1 mt-0.5">
-                          {player.preferredRoles.map(role => (
-                            <span key={role} className={`px-1 py-0.5 rounded text-xs border ${roleColors[role]}`}>{role}</span>
+                          {player.preferredRoles.slice(0, 2).map(role => (
+                            <span key={role} className={`px-1 py-0 rounded text-[10px] border ${roleColors[role]}`}>{role}</span>
                           ))}
                         </div>
                       </div>
-                      <span className="px-2 py-0.5 bg-primary-100 text-primary-700 text-xs rounded-full">已邀请</span>
+                      <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-medium whitespace-nowrap ${inviteStatusColors[record.status]}`}>
+                        {record.status === '已邀请' && <Eye className="w-2.5 h-2.5 inline mr-0.5" />}
+                        {record.status === '已确认' && <CheckCircle className="w-2.5 h-2.5 inline mr-0.5" />}
+                        {record.status === '已拒绝' && <XCircle className="w-2.5 h-2.5 inline mr-0.5" />}
+                        {record.status}
+                      </span>
                     </div>
                   ))}
                 </div>

@@ -5,6 +5,7 @@ import Dashboard from './pages/Dashboard';
 import SessionForm from './pages/SessionForm';
 import Waitlist from './pages/Waitlist';
 import Roster from './pages/Roster';
+import PaymentFollowup from './pages/PaymentFollowup';
 import SignupPage from './pages/SignupPage';
 
 export default function App() {
@@ -23,6 +24,7 @@ export default function App() {
                   <Route path="/sessions/:id" element={<SessionForm />} />
                   <Route path="/waitlist" element={<Waitlist />} />
                   <Route path="/roster" element={<Roster />} />
+                  <Route path="/payment" element={<PaymentFollowup />} />
                 </Routes>
               </Layout>
             }

@@ -1,8 +1,8 @@
 import { useState, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
-import { roleColors } from '../data/mockData';
-import type { RoleType, WaitlistPlayer } from '../types';
-import { Search, UserPlus, Send, MapPin, Calendar, X, Check, Sparkles, AlertCircle } from 'lucide-react';
+import { roleColors, inviteStatusColors } from '../data/mockData';
+import type { RoleType, WaitlistPlayer, WaitlistInviteStatus } from '../types';
+import { Search, UserPlus, Send, MapPin, Calendar, X, Check, Sparkles, AlertCircle, ArrowRight, Clock, CheckCircle, XCircle, Eye } from 'lucide-react';
 
 const roleTypes: RoleType[] = ['菠萝头', '情感位', '反串位', '硬核位', '恐怖位', '机制位'];
 
@@ -14,7 +14,20 @@ interface ScoredPlayer {
 }
 
 export default function Waitlist() {
-  const { waitlist, sessions, batchInviteWaitlistPlayers, addWaitlistPlayer, getSessionById, getSessionStatus, getRoleFillingInfo } = useApp();
+  const {
+    waitlist,
+    sessions,
+    batchInviteWaitlistPlayers,
+    addWaitlistPlayer,
+    getSessionById,
+    getSessionStatus,
+    getRoleFillingInfo,
+    getInviteRecordsBySession,
+    updateWaitlistInviteStatus,
+    convertWaitlistToRegistration,
+    addNotifyRecord,
+  } = useApp();
+
   const [selectedSessionId, setSelectedSessionId] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedRoles, setSelectedRoles] = useState<RoleType[]>([]);
@@ -23,10 +36,12 @@ export default function Waitlist() {
   const [showAddModal, setShowAddModal] = useState(false);
   const [checkedPlayerIds, setCheckedPlayerIds] = useState<Set<string>>(new Set());
   const [inviteSent, setInviteSent] = useState(false);
+  const [activeTab, setActiveTab] = useState<'recommend' | 'progress'>('recommend');
 
   const selectedSession = selectedSessionId ? getSessionById(selectedSessionId) : null;
   const sessionStatus = selectedSessionId ? getSessionStatus(selectedSessionId) : null;
   const roleFilling = selectedSessionId ? getRoleFillingInfo(selectedSessionId) : [];
+  const inviteRecords = selectedSessionId ? getInviteRecordsBySession(selectedSessionId) : [];
 
   const recruitableSessions = useMemo(() => {
     return sessions.filter(s => {
@@ -43,14 +58,22 @@ export default function Waitlist() {
     }));
   }, [selectedSession, roleFilling]);
 
+  const missingRoleSet = useMemo(() => new Set(missingRoles.map(m => m.role)), [missingRoles]);
+  const totalMissing = missingRoles.reduce((s, m) => s + m.need, 0);
+
   const recommendedPlayers = useMemo(() => {
     if (!selectedSession) return [];
+    const alreadyInvitedIds = new Set(inviteRecords.map(r => r.player.id));
 
     const scored: ScoredPlayer[] = [];
-    const missingRoleSet = new Set(missingRoles.map(m => m.role));
 
     waitlist.forEach(player => {
-      if (player.invitedSessions.includes(selectedSessionId)) return;
+      if (alreadyInvitedIds.has(player.id)) return;
+
+      if (!player.availableDates.includes(selectedSession.date)) return;
+      const hasMatchingRole = player.preferredRoles.some(r => missingRoleSet.has(r));
+      if (!hasMatchingRole) return;
+      if (player.city !== selectedSession.city && !player.willingCrossCity) return;
 
       let score = 0;
       const reasons: string[] = [];
@@ -83,16 +106,14 @@ export default function Waitlist() {
         reasons.push('想玩此本');
       }
 
-      if (score > 0) {
-        scored.push({ player, score, reasons, matchedRoles });
-      }
+      scored.push({ player, score, reasons, matchedRoles });
     });
 
     return scored.sort((a, b) => b.score - a.score);
-  }, [waitlist, selectedSession, selectedSessionId, missingRoles]);
+  }, [waitlist, selectedSession, missingRoleSet, inviteRecords]);
 
   const filteredPlayers = useMemo(() => {
-    const source = selectedSession ? recommendedPlayers.map(r => r.player) : waitlist;
+    const source = waitlist;
     return source.filter(player => {
       if (searchQuery) {
         const query = searchQuery.toLowerCase();
@@ -115,7 +136,7 @@ export default function Waitlist() {
       }
       return true;
     });
-  }, [waitlist, recommendedPlayers, selectedSession, searchQuery, selectedRoles, selectedCity, crossCityOnly]);
+  }, [waitlist, searchQuery, selectedRoles, selectedCity, crossCityOnly]);
 
   const cities = useMemo(() => {
     const citySet = new Set(waitlist.map(p => p.city));
@@ -137,21 +158,67 @@ export default function Waitlist() {
   };
 
   const selectAllRecommended = () => {
-    const topIds = recommendedPlayers.slice(0, missingRoles.reduce((s, m) => s + m.need, 0)).map(r => r.player.id);
+    const topIds = recommendedPlayers
+      .slice(0, Math.min(totalMissing, recommendedPlayers.length))
+      .map(r => r.player.id);
     setCheckedPlayerIds(new Set(topIds));
   };
 
   const handleBatchInvite = () => {
-    if (checkedPlayerIds.size === 0 || !selectedSessionId) return;
+    if (checkedPlayerIds.size === 0 || !selectedSessionId || !selectedSession) return;
+
     batchInviteWaitlistPlayers(Array.from(checkedPlayerIds), selectedSessionId);
+
+    const selectedPlayers = waitlist.filter(p => checkedPlayerIds.has(p.id));
+    const session = selectedSession;
+    const notifyTemplates: Record<string, any> = {
+      '补位邀请': (s: typeof session) => ({
+        title: `📢 补位邀请：《${s.scriptName}》差你一个！`,
+        body: `嗨！《${s.scriptName}》还差几位玩家就能成局啦！\n\n时间：${s.date} ${s.startTime}\n门店：${s.city} · ${s.store}\n定金：¥${s.depositRule.amount}\n\n回复"确认"接受补位\n回复"拒绝"婉拒本次邀请`,
+      }),
+    };
+    const { title, body } = notifyTemplates['补位邀请'](session);
+
+    addNotifyRecord({
+      sessionId: selectedSessionId,
+      type: '补位邀请',
+      title,
+      body,
+      targetPlayerIds: selectedPlayers.map(p => p.id),
+      targetPlayerNames: selectedPlayers.map(p => p.playerName),
+      respondedIds: [],
+    });
+
     setCheckedPlayerIds(new Set());
     setInviteSent(true);
     setTimeout(() => setInviteSent(false), 3000);
   };
 
-  const getPlayerScore = (playerId: string) => {
-    return recommendedPlayers.find(r => r.player.id === playerId);
+  const handleUpdateInviteStatus = (playerId: string, status: WaitlistInviteStatus) => {
+    if (!selectedSessionId) return;
+    updateWaitlistInviteStatus(playerId, selectedSessionId, status);
   };
+
+  const handleConvertToRegistration = (playerId: string) => {
+    if (!selectedSessionId) return;
+    const record = inviteRecords.find(r => r.player.id === playerId);
+    const assignedRole = record?.record?.assignedRole || record?.player.preferredRoles?.find(r => missingRoleSet.has(r));
+    const newReg = convertWaitlistToRegistration(playerId, selectedSessionId, assignedRole);
+    if (newReg) {
+      alert(`已将 ${record?.player.playerName} 转为本场报名名单！`);
+    }
+  };
+
+  const formatTime = (iso: string) => {
+    const d = new Date(iso);
+    return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  };
+
+  const inviteCounts = useMemo(() => {
+    const c: Record<string, number> = { '已邀请': 0, '已读': 0, '已确认': 0, '已拒绝': 0 };
+    inviteRecords.forEach(r => { c[r.record.status]++; });
+    return c;
+  }, [inviteRecords]);
 
   const [newPlayer, setNewPlayer] = useState({
     playerName: '',
@@ -180,15 +247,9 @@ export default function Waitlist() {
     });
     setShowAddModal(false);
     setNewPlayer({
-      playerName: '',
-      phone: '',
-      wechatId: '',
-      city: '',
-      availableDates: [],
-      preferredRoles: [],
-      willingCrossCity: false,
-      targetScripts: '',
-      notes: '',
+      playerName: '', phone: '', wechatId: '', city: '',
+      availableDates: [], preferredRoles: [], willingCrossCity: false,
+      targetScripts: '', notes: '',
     });
   };
 
@@ -214,7 +275,7 @@ export default function Waitlist() {
       <div className="flex items-center justify-between mb-6">
         <div>
           <h2 className="text-2xl font-bold text-slate-900">候补池</h2>
-          <p className="text-slate-500 mt-1">选一个缺人场次，智能推荐最合适的候补玩家</p>
+          <p className="text-slate-500 mt-1">选缺人场次，智能推荐补位玩家，跟踪邀约进度</p>
         </div>
         <button
           onClick={() => setShowAddModal(true)}
@@ -226,10 +287,10 @@ export default function Waitlist() {
       </div>
 
       <div className="bg-white rounded-xl border border-slate-200 p-5 mb-6">
-        <h3 className="text-sm font-semibold text-slate-700 mb-3">第一步：选择缺人场次</h3>
+        <h3 className="text-sm font-semibold text-slate-700 mb-3">选择缺人场次</h3>
         <select
           value={selectedSessionId}
-          onChange={(e) => { setSelectedSessionId(e.target.value); setCheckedPlayerIds(new Set()); }}
+          onChange={(e) => { setSelectedSessionId(e.target.value); setCheckedPlayerIds(new Set()); setActiveTab('recommend'); }}
           className="w-full px-4 py-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 outline-none bg-white"
         >
           <option value="">-- 选择一个缺人场次 --</option>
@@ -258,179 +319,301 @@ export default function Waitlist() {
             </div>
 
             {missingRoles.length > 0 ? (
-              <div className="mt-3 flex flex-wrap gap-2">
+              <div className="mt-3 flex flex-wrap gap-2 items-center">
                 <span className="text-sm text-primary-700">还缺：</span>
                 {missingRoles.map(m => (
                   <span key={m.role} className={`px-2.5 py-1 rounded-full text-xs font-medium border ${roleColors[m.role]}`}>
                     缺{m.need}{m.role}
                   </span>
                 ))}
+                <span className="text-xs text-slate-500 ml-2">共缺{totalMissing}人</span>
               </div>
             ) : (
               <p className="mt-3 text-sm text-green-700">该场次角色已满</p>
-            )}
-
-            {roleFilling.length > 0 && (
-              <div className="mt-3 grid grid-cols-3 gap-2">
-                {roleFilling.map(rf => (
-                  <div key={rf.role} className="bg-white/70 rounded-lg p-2">
-                    <div className="flex items-center justify-between">
-                      <span className={`px-1.5 py-0.5 rounded text-xs font-medium border ${roleColors[rf.role as keyof typeof roleColors]}`}>{rf.role}</span>
-                      <span className="text-xs text-slate-600">{rf.has}/{rf.need}</span>
-                    </div>
-                    {rf.players.length > 0 && (
-                      <div className="mt-1 text-xs text-slate-500 truncate">
-                        {rf.players.map(p => p.name).join('、')}
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
             )}
           </div>
         )}
       </div>
 
       {selectedSession && (
-        <div className="bg-white rounded-xl border border-slate-200 p-5 mb-6">
-          <div className="flex items-center justify-between mb-4">
-            <div className="flex items-center gap-2">
-              <Sparkles className="w-5 h-5 text-primary-500" />
-              <h3 className="text-sm font-semibold text-slate-700">第二步：推荐候补玩家</h3>
-              <span className="text-xs text-slate-400">按匹配度排序</span>
-            </div>
-            <div className="flex items-center gap-2">
+        <>
+          <div className="bg-white rounded-xl border border-slate-200 mb-6 overflow-hidden">
+            <div className="flex border-b border-slate-200">
               <button
-                onClick={selectAllRecommended}
-                className="text-xs text-primary-600 hover:text-primary-800 font-medium"
+                onClick={() => setActiveTab('recommend')}
+                className={`flex-1 px-6 py-3.5 text-sm font-medium transition-colors ${activeTab === 'recommend' ? 'text-primary-700 bg-primary-50 border-b-2 border-primary-500' : 'text-slate-500 hover:text-slate-700 hover:bg-slate-50'}`}
               >
-                全选推荐
+                <div className="flex items-center justify-center gap-2">
+                  <Sparkles className="w-4 h-4" />
+                  智能推荐
+                  <span className="text-xs px-1.5 py-0.5 rounded-full bg-white/70 text-slate-500">{recommendedPlayers.length}</span>
+                </div>
               </button>
-              {checkedPlayerIds.size > 0 && (
-                <button
-                  onClick={handleBatchInvite}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-primary-600 text-white rounded-lg hover:bg-primary-700 transition-colors text-sm font-medium"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  批量邀请 ({checkedPlayerIds.size}人)
-                </button>
-              )}
+              <button
+                onClick={() => setActiveTab('progress')}
+                className={`flex-1 px-6 py-3.5 text-sm font-medium transition-colors ${activeTab === 'progress' ? 'text-primary-700 bg-primary-50 border-b-2 border-primary-500' : 'text-slate-500 hover:text-slate-700 hover:bg-slate-50'}`}
+              >
+                <div className="flex items-center justify-center gap-2">
+                  <Clock className="w-4 h-4" />
+                  邀约进度
+                  <span className="text-xs px-1.5 py-0.5 rounded-full bg-white/70 text-slate-500">{inviteRecords.length}</span>
+                </div>
+              </button>
             </div>
-          </div>
 
-          {inviteSent && (
-            <div className="mb-4 p-3 bg-green-50 border border-green-200 rounded-lg flex items-center gap-2">
-              <Check className="w-4 h-4 text-green-600" />
-              <span className="text-sm text-green-700">邀请已发送！玩家会收到通知</span>
-            </div>
-          )}
+            {activeTab === 'recommend' && (
+              <div className="p-5">
+                <div className="flex items-center justify-between mb-4">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-700">推荐候补玩家</h3>
+                    <p className="text-xs text-slate-400 mt-0.5">已自动过滤日期不匹配、角色不符、异地不愿跨城的玩家</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {recommendedPlayers.length > 0 && (
+                      <button
+                        onClick={selectAllRecommended}
+                        className="text-xs text-primary-600 hover:text-primary-800 font-medium bg-primary-50 px-3 py-1.5 rounded-lg hover:bg-primary-100 transition-colors"
+                      >
+                        全选前{Math.min(totalMissing, recommendedPlayers.length)}位推荐
+                      </button>
+                    )}
+                    {checkedPlayerIds.size > 0 && (
+                      <button
+                        onClick={handleBatchInvite}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-primary-600 text-white rounded-lg hover:bg-primary-700 transition-colors text-sm font-medium"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        批量邀请 ({checkedPlayerIds.size}人)
+                      </button>
+                    )}
+                  </div>
+                </div>
 
-          {recommendedPlayers.length === 0 ? (
-            <div className="py-8 text-center">
-              <AlertCircle className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-              <p className="text-slate-400">暂无匹配的候补玩家</p>
-              <p className="text-xs text-slate-400 mt-1">可以添加新的候补玩家到池中</p>
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {recommendedPlayers.map(({ player, score, reasons, matchedRoles }) => {
-                const isChecked = checkedPlayerIds.has(player.id);
-                return (
-                  <div
-                    key={player.id}
-                    className={`p-4 rounded-xl border transition-all cursor-pointer ${
-                      isChecked
-                        ? 'border-primary-300 bg-primary-50'
-                        : 'border-slate-200 hover:border-primary-200 hover:bg-slate-50'
-                    }`}
-                    onClick={() => togglePlayerCheck(player.id)}
-                  >
-                    <div className="flex items-start gap-4">
-                      <div className={`w-5 h-5 rounded border-2 flex items-center justify-center flex-shrink-0 mt-1 transition-all ${
-                        isChecked ? 'border-primary-600 bg-primary-600' : 'border-slate-300'
-                      }`}>
-                        {isChecked && <Check className="w-3 h-3 text-white" />}
-                      </div>
+                {inviteSent && (
+                  <div className="mb-4 p-3 bg-green-50 border border-green-200 rounded-lg flex items-center gap-2">
+                    <Check className="w-4 h-4 text-green-600" />
+                    <span className="text-sm text-green-700">补位邀请已发送！玩家可回复确认或拒绝</span>
+                  </div>
+                )}
 
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-3 flex-wrap">
-                          <h4 className="font-medium text-slate-900">{player.playerName}</h4>
-                          <span className="text-sm text-slate-500">{player.phone}</span>
-                          {player.wechatId && (
-                            <span className="text-xs text-slate-400">微信: {player.wechatId}</span>
-                          )}
-                          {player.willingCrossCity && (
-                            <span className="px-2 py-0.5 bg-green-100 text-green-700 text-xs rounded-full font-medium">可跨城</span>
-                          )}
-                        </div>
-
-                        <div className="mt-2 flex items-center gap-4 text-sm text-slate-600">
-                          <span className="flex items-center gap-1">
-                            <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                            {player.city}
-                            {player.city === selectedSession.city && <span className="text-green-600 text-xs">✓同城</span>}
-                          </span>
-                          <span className="flex items-center gap-1">
-                            <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                            {player.availableDates.includes(selectedSession.date) ? (
-                              <span className="text-green-600">日期匹配</span>
-                            ) : (
-                              <span className="text-slate-400">日期不匹配</span>
-                            )}
-                          </span>
-                        </div>
-
-                        <div className="mt-2 flex flex-wrap gap-1.5">
-                          {player.preferredRoles.map(role => (
-                            <span
-                              key={role}
-                              className={`px-2 py-0.5 rounded text-xs font-medium border ${
-                                matchedRoles.includes(role)
-                                  ? roleColors[role] + ' ring-2 ring-primary-300 ring-offset-1'
-                                  : roleColors[role]
-                              }`}
-                            >
-                              {role}{matchedRoles.includes(role) ? ' ✓' : ''}
-                            </span>
-                          ))}
-                        </div>
-
-                        {player.targetScripts && player.targetScripts.includes(selectedSession.scriptName) && (
-                          <p className="mt-1 text-xs text-primary-600 font-medium">想玩此本！</p>
-                        )}
-                      </div>
-
-                      <div className="flex flex-col items-end gap-1 flex-shrink-0">
-                        <div className="flex items-center gap-1">
-                          <div className="w-16 h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                {recommendedPlayers.length === 0 ? (
+                  <div className="py-10 text-center">
+                    <AlertCircle className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                    <p className="text-slate-500">暂无完全匹配的候补玩家</p>
+                    <p className="text-xs text-slate-400 mt-1">试试添加新玩家，或适当放宽条件</p>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {recommendedPlayers.map(({ player, score, reasons, matchedRoles }) => {
+                      const isChecked = checkedPlayerIds.has(player.id);
+                      return (
+                        <div
+                          key={player.id}
+                          className={`p-4 rounded-xl border transition-all ${
+                            isChecked
+                              ? 'border-primary-300 bg-primary-50'
+                              : 'border-slate-200 hover:border-primary-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="flex items-start gap-4">
                             <div
-                              className="h-full rounded-full bg-primary-500 transition-all"
-                              style={{ width: `${Math.min(score, 100)}%` }}
-                            ></div>
+                              className={`w-5 h-5 rounded border-2 flex items-center justify-center flex-shrink-0 mt-1 cursor-pointer transition-all ${
+                                isChecked ? 'border-primary-600 bg-primary-600' : 'border-slate-300'
+                              }`}
+                              onClick={() => togglePlayerCheck(player.id)}
+                            >
+                              {isChecked && <Check className="w-3 h-3 text-white" />}
+                            </div>
+
+                            <div className="flex-1 min-w-0" onClick={() => togglePlayerCheck(player.id)}>
+                              <div className="flex items-center gap-3 flex-wrap">
+                                <h4 className="font-medium text-slate-900">{player.playerName}</h4>
+                                <span className="text-sm text-slate-500">{player.phone}</span>
+                                {player.wechatId && (
+                                  <span className="text-xs text-slate-400">微信: {player.wechatId}</span>
+                                )}
+                                {player.willingCrossCity && (
+                                  <span className="px-2 py-0.5 bg-green-100 text-green-700 text-xs rounded-full font-medium">可跨城</span>
+                                )}
+                              </div>
+
+                              <div className="mt-2 flex items-center gap-4 text-sm text-slate-600">
+                                <span className="flex items-center gap-1">
+                                  <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                                  {player.city}
+                                  {player.city === selectedSession.city && <span className="text-green-600 text-xs">✓同城</span>}
+                                </span>
+                                <span className="flex items-center gap-1">
+                                  <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                                  <span className="text-green-600">日期匹配</span>
+                                </span>
+                              </div>
+
+                              <div className="mt-2 flex flex-wrap gap-1.5">
+                                {player.preferredRoles.map(role => (
+                                  <span
+                                    key={role}
+                                    className={`px-2 py-0.5 rounded text-xs font-medium border ${
+                                      matchedRoles.includes(role)
+                                        ? roleColors[role] + ' ring-2 ring-primary-300 ring-offset-1'
+                                        : roleColors[role]
+                                    }`}
+                                  >
+                                    {role}{matchedRoles.includes(role) ? ' ✓' : ''}
+                                  </span>
+                                ))}
+                              </div>
+
+                              {player.targetScripts && player.targetScripts.includes(selectedSession.scriptName) && (
+                                <p className="mt-1 text-xs text-primary-600 font-medium">想玩此本！</p>
+                              )}
+                            </div>
+
+                            <div className="flex flex-col items-end gap-1 flex-shrink-0">
+                              <div className="flex items-center gap-1">
+                                <div className="w-20 h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                                  <div
+                                    className="h-full rounded-full bg-primary-500 transition-all"
+                                    style={{ width: `${Math.min(score, 100)}%` }}
+                                  ></div>
+                                </div>
+                                <span className="text-xs font-semibold text-primary-600">{score}分</span>
+                              </div>
+                              <div className="flex flex-wrap justify-end gap-1">
+                                {reasons.map(r => (
+                                  <span key={r} className="px-1.5 py-0.5 bg-slate-100 text-slate-500 text-xs rounded">
+                                    {r}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
                           </div>
-                          <span className="text-xs font-semibold text-primary-600">{score}分</span>
                         </div>
-                        <div className="flex flex-wrap justify-end gap-1">
-                          {reasons.map(r => (
-                            <span key={r} className="px-1.5 py-0.5 bg-slate-100 text-slate-500 text-xs rounded">
-                              {r}
-                            </span>
-                          ))}
-                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeTab === 'progress' && (
+              <div className="p-5">
+                {inviteRecords.length === 0 ? (
+                  <div className="py-10 text-center">
+                    <Clock className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                    <p className="text-slate-500">暂无邀约记录</p>
+                    <p className="text-xs text-slate-400 mt-1">切换到「智能推荐」邀请候补玩家</p>
+                  </div>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-4 gap-3 mb-5">
+                      <div className="p-3 bg-primary-50 rounded-lg text-center">
+                        <p className="text-2xl font-bold text-primary-700">{inviteCounts['已邀请']}</p>
+                        <p className="text-xs text-primary-600">已邀请</p>
+                      </div>
+                      <div className="p-3 bg-blue-50 rounded-lg text-center">
+                        <p className="text-2xl font-bold text-blue-700">{inviteCounts['已读']}</p>
+                        <p className="text-xs text-blue-600">已读</p>
+                      </div>
+                      <div className="p-3 bg-green-50 rounded-lg text-center">
+                        <p className="text-2xl font-bold text-green-700">{inviteCounts['已确认']}</p>
+                        <p className="text-xs text-green-600">已确认</p>
+                      </div>
+                      <div className="p-3 bg-red-50 rounded-lg text-center">
+                        <p className="text-2xl font-bold text-red-500">{inviteCounts['已拒绝']}</p>
+                        <p className="text-xs text-red-500">已拒绝</p>
                       </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
+
+                    <div className="space-y-2">
+                      {inviteRecords.map(({ player, record }) => (
+                        <div key={player.id} className="p-4 rounded-xl border border-slate-200 bg-white">
+                          <div className="flex items-start justify-between gap-4">
+                            <div className="flex items-start gap-3 flex-1">
+                              <div className="w-10 h-10 rounded-full bg-primary-100 flex items-center justify-center flex-shrink-0">
+                                <span className="text-primary-700 font-semibold text-sm">{player.playerName.charAt(0)}</span>
+                              </div>
+                              <div className="flex-1 min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <h4 className="font-medium text-slate-900">{player.playerName}</h4>
+                                  <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${inviteStatusColors[record.status]}`}>
+                                    {record.status}
+                                  </span>
+                                </div>
+                                <p className="text-xs text-slate-500 mt-0.5">{player.phone}</p>
+                                <div className="mt-1.5 flex flex-wrap gap-1">
+                                  {player.preferredRoles.map(role => (
+                                    <span key={role} className={`px-1.5 py-0.5 rounded text-xs font-medium border ${roleColors[role]}`}>{role}</span>
+                                  ))}
+                                </div>
+                                <div className="mt-1.5 flex items-center gap-3 text-xs text-slate-400">
+                                  <span className="flex items-center gap-1">
+                                    <Clock className="w-3 h-3" /> 邀请于 {formatTime(record.invitedAt)}
+                                  </span>
+                                  {record.readAt && (
+                                    <span className="flex items-center gap-1">
+                                      <Eye className="w-3 h-3" /> {formatTime(record.readAt)}已读
+                                    </span>
+                                  )}
+                                  {record.respondedAt && (
+                                    <span className="flex items-center gap-1">
+                                      {record.status === '已确认' ? <CheckCircle className="w-3 h-3 text-green-500" /> : <XCircle className="w-3 h-3 text-red-500" />}
+                                      {formatTime(record.respondedAt)}回复
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 flex-shrink-0">
+                              {(record.status === '已邀请') && (
+                                <button
+                                  onClick={() => handleUpdateInviteStatus(player.id, '已读')}
+                                  className="px-2.5 py-1.5 text-xs text-blue-600 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors font-medium"
+                                >
+                                  标记已读
+                                </button>
+                              )}
+                              {(record.status === '已邀请' || record.status === '已读') && (
+                                <>
+                                  <button
+                                    onClick={() => handleUpdateInviteStatus(player.id, '已确认')}
+                                    className="px-2.5 py-1.5 text-xs text-green-600 bg-green-50 hover:bg-green-100 rounded-lg transition-colors font-medium flex items-center gap-1"
+                                  >
+                                    <Check className="w-3 h-3" />确认补位
+                                  </button>
+                                  <button
+                                    onClick={() => handleUpdateInviteStatus(player.id, '已拒绝')}
+                                    className="px-2.5 py-1.5 text-xs text-red-500 bg-red-50 hover:bg-red-100 rounded-lg transition-colors font-medium flex items-center gap-1"
+                                  >
+                                    <X className="w-3 h-3" />拒绝
+                                  </button>
+                                </>
+                              )}
+                              {record.status === '已确认' && !inviteRecords.flatMap(i => i.record).some(r => r.sessionId === selectedSessionId && r.assignedRole === record.assignedRole && r.sessionId) && (
+                                <button
+                                  onClick={() => handleConvertToRegistration(player.id)}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 bg-primary-600 text-white text-xs rounded-lg hover:bg-primary-700 transition-colors font-medium"
+                                >
+                                  <ArrowRight className="w-3 h-3" />
+                                  转报名名单
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        </>
       )}
 
-      <div className="bg-white rounded-xl border border-slate-200 p-5 mb-6">
-        <h3 className="text-sm font-semibold text-slate-700 mb-3">
-          {selectedSession ? '全部候补玩家（含不推荐）' : '全部候补玩家'}
-        </h3>
+      <div className="bg-white rounded-xl border border-slate-200 p-5">
+        <h3 className="text-sm font-semibold text-slate-700 mb-3">全部候补玩家</h3>
         <div className="flex items-center gap-4 flex-wrap mb-4">
           <div className="flex-1 min-w-[200px]">
             <div className="relative">
@@ -495,33 +678,29 @@ export default function Waitlist() {
           {filteredPlayers.length === 0 ? (
             <div className="py-8 text-center text-slate-400">没有符合条件的候补玩家</div>
           ) : (
-            filteredPlayers.map(player => {
-              const scoreInfo = selectedSession ? getPlayerScore(player.id) : null;
-              return (
-                <div key={player.id} className="py-3 flex items-start gap-3">
-                  <div className="w-8 h-8 rounded-full bg-primary-100 flex items-center justify-center flex-shrink-0">
-                    <span className="text-primary-700 font-semibold text-xs">{player.playerName.charAt(0)}</span>
+            filteredPlayers.map(player => (
+              <div key={player.id} className="py-3 flex items-start gap-3">
+                <div className="w-8 h-8 rounded-full bg-primary-100 flex items-center justify-center flex-shrink-0">
+                  <span className="text-primary-700 font-semibold text-xs">{player.playerName.charAt(0)}</span>
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="font-medium text-slate-900 text-sm">{player.playerName}</span>
+                    <span className="text-xs text-slate-500">{player.phone}</span>
+                    {player.willingCrossCity && <span className="px-1.5 py-0.5 bg-green-100 text-green-700 text-xs rounded-full">可跨城</span>}
                   </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-medium text-slate-900 text-sm">{player.playerName}</span>
-                      <span className="text-xs text-slate-500">{player.phone}</span>
-                      {player.willingCrossCity && <span className="px-1.5 py-0.5 bg-green-100 text-green-700 text-xs rounded-full">可跨城</span>}
-                      {scoreInfo && <span className="px-1.5 py-0.5 bg-primary-100 text-primary-700 text-xs rounded-full">{scoreInfo.score}分</span>}
-                    </div>
-                    <div className="mt-1 flex flex-wrap gap-1">
-                      {player.preferredRoles.map(role => (
-                        <span key={role} className={`px-1.5 py-0.5 rounded text-xs font-medium border ${roleColors[role]}`}>{role}</span>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="text-xs text-slate-500 flex items-center gap-1 flex-shrink-0">
-                    <MapPin className="w-3 h-3" />
-                    {player.city}
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {player.preferredRoles.map(role => (
+                      <span key={role} className={`px-1.5 py-0.5 rounded text-xs font-medium border ${roleColors[role]}`}>{role}</span>
+                    ))}
                   </div>
                 </div>
-              );
-            })
+                <div className="text-xs text-slate-500 flex items-center gap-1 flex-shrink-0">
+                  <MapPin className="w-3 h-3" />
+                  {player.city}
+                </div>
+              </div>
+            ))
           )}
         </div>
       </div>

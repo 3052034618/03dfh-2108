@@ -2,10 +2,8 @@ import { useState, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import { roleColors, statusColors } from '../data/mockData';
-import type { PlayerRegistration, RegistrationStatus, PaymentMethod, RoleType } from '../types';
-import { Check, X, Clock, MapPin, User, Phone, MessageSquare, Send, Edit2, Mail, Eye, FileText } from 'lucide-react';
-
-type NotifyType = '成局通知' | '补位邀请' | '定金提醒';
+import type { PlayerRegistration, RegistrationStatus, PaymentMethod, RoleType, NotifyType } from '../types';
+import { Check, X, Clock, MapPin, User, Phone, MessageSquare, Send, Edit2, Mail, Eye, FileText, History, AlertCircle, CheckCircle } from 'lucide-react';
 
 interface NotifyDraft {
   type: NotifyType;
@@ -21,7 +19,7 @@ const notifyTemplates: Record<NotifyType, (session: { scriptName: string; date: 
   }),
   '补位邀请': (s) => ({
     title: `📢 补位邀请：《${s.scriptName}》差你一个！`,
-    body: `嗨！《${s.scriptName}》还差几位玩家就能成局啦！\n\n时间：${s.date} ${s.startTime}\n门店：${s.city} · ${s.store}\n定金：¥${s.depositRule.amount}\n\n如果你有时间，快来补位吧！回复"确认"即可锁定名额。`,
+    body: `嗨！《${s.scriptName}》还差几位玩家就能成局啦！\n\n时间：${s.date} ${s.startTime}\n门店：${s.city} · ${s.store}\n定金：¥${s.depositRule.amount}\n\n👇 快速回复（点击即可）：\n✅ 回复【确认】接受补位\n❌ 回复【拒绝】婉拒本次邀请\n\n你的回复会自动同步给店家~`,
   }),
   '定金提醒': (s) => ({
     title: `💰 定金提醒：《${s.scriptName}》请尽快支付定金`,
@@ -32,7 +30,16 @@ const notifyTemplates: Record<NotifyType, (session: { scriptName: string; date: 
 export default function Roster() {
   const [searchParams, setSearchParams] = useSearchParams();
   const sessionId = searchParams.get('session') || '';
-  const { sessions, getRegistrationsBySession, getSessionById, getConfirmedCount, updateRegistration } = useApp();
+  const {
+    sessions,
+    getRegistrationsBySession,
+    getSessionById,
+    getConfirmedCount,
+    updateRegistration,
+    getNotifyRecordsBySession,
+    addNotifyRecord,
+    markNotifyResponded,
+  } = useApp();
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editForm, setEditForm] = useState<Partial<PlayerRegistration>>({});
@@ -40,10 +47,12 @@ export default function Roster() {
   const [showNotifyPanel, setShowNotifyPanel] = useState(false);
   const [selectedNotifyType, setSelectedNotifyType] = useState<NotifyType>('成局通知');
   const [showPreview, setShowPreview] = useState(false);
+  const [notifyTab, setNotifyTab] = useState<'draft' | 'history'>('draft');
 
   const currentSession = sessionId ? getSessionById(sessionId) : null;
   const registrations = sessionId ? getRegistrationsBySession(sessionId) : [];
   const confirmedCount = sessionId ? getConfirmedCount(sessionId) : 0;
+  const notifyHistory = sessionId ? getNotifyRecordsBySession(sessionId) : [];
 
   const sessionOptions = useMemo(() => {
     return sessions.sort((a, b) => a.date.localeCompare(b.date));
@@ -87,7 +96,7 @@ export default function Roster() {
   const canNotify = currentSession && confirmedCount >= currentSession.totalPlayers;
 
   const statusCounts = useMemo(() => {
-    const counts: Record<string, number> = { '待确认': 0, '已付定金': 0, '已确认': 0, '已取消': 0 };
+    const counts: Record<string, number> = { '待确认': 0, '已付定金': 0, '已确认': 0, '已取消': 0, '候补': 0 };
     registrations.forEach(r => { if (counts[r.status] !== undefined) { counts[r.status]++; } });
     return counts;
   }, [registrations]);
@@ -109,12 +118,33 @@ export default function Roster() {
       {
         type: '定金提醒',
         ...notifyTemplates['定金提醒'](s),
-        targets: registrations.filter(r => !r.depositPaid && r.status !== '已取消'),
+        targets: registrations.filter(r => !r.depositPaid && r.status !== '已取消' && r.status !== '候补'),
       },
     ];
   }, [currentSession, registrations]);
 
   const currentDraft = notifyDrafts.find(d => d.type === selectedNotifyType);
+
+  const handleSendNotify = () => {
+    if (!currentDraft || !sessionId) return;
+    addNotifyRecord({
+      sessionId,
+      type: currentDraft.type,
+      title: currentDraft.title,
+      body: currentDraft.body,
+      targetPlayerIds: currentDraft.targets.map(t => t.id),
+      targetPlayerNames: currentDraft.targets.map(t => t.playerName),
+      respondedIds: [],
+    });
+    alert(`${currentDraft.type}已发送给 ${currentDraft.targets.length} 位玩家！`);
+    setShowNotifyPanel(false);
+    setShowPreview(false);
+  };
+
+  const formatTime = (iso: string) => {
+    const d = new Date(iso);
+    return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  };
 
   return (
     <div className="p-6">
@@ -126,7 +156,17 @@ export default function Roster() {
         <div className="flex items-center gap-2">
           {currentSession && (
             <button
-              onClick={() => setShowNotifyPanel(true)}
+              onClick={() => { setNotifyTab('history'); setShowNotifyPanel(true); }}
+              className="inline-flex items-center gap-2 px-4 py-2 border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 transition-colors font-medium"
+            >
+              <History className="w-4 h-4" />
+              发送记录
+              {notifyHistory.length > 0 && <span className="px-1.5 py-0.5 bg-primary-100 text-primary-700 text-xs rounded-full">{notifyHistory.length}</span>}
+            </button>
+          )}
+          {currentSession && (
+            <button
+              onClick={() => { setNotifyTab('draft'); setShowNotifyPanel(true); }}
               className="inline-flex items-center gap-2 px-4 py-2 border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 transition-colors font-medium"
             >
               <Mail className="w-4 h-4" />
@@ -135,7 +175,7 @@ export default function Roster() {
           )}
           {canNotify && (
             <button
-              onClick={() => { setSelectedNotifyType('成局通知'); setShowNotifyPanel(true); }}
+              onClick={() => { setSelectedNotifyType('成局通知'); setNotifyTab('draft'); setShowNotifyPanel(true); }}
               className="inline-flex items-center gap-2 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors font-medium"
             >
               <Send className="w-4 h-4" />
@@ -184,23 +224,44 @@ export default function Roster() {
                 <p className="text-sm text-slate-500">已确认报名</p>
               </div>
             </div>
-            <div className="grid grid-cols-4 gap-4 mt-4 pt-4 border-t border-slate-100">
+            <div className="grid grid-cols-5 gap-4 mt-4 pt-4 border-t border-slate-100">
               <div className="text-center p-3 bg-slate-50 rounded-lg"><p className="text-xl font-semibold text-slate-700">{statusCounts['待确认']}</p><p className="text-xs text-slate-500">待确认</p></div>
               <div className="text-center p-3 bg-yellow-50 rounded-lg"><p className="text-xl font-semibold text-yellow-700">{statusCounts['已付定金']}</p><p className="text-xs text-yellow-600">已付定金</p></div>
               <div className="text-center p-3 bg-green-50 rounded-lg"><p className="text-xl font-semibold text-green-700">{statusCounts['已确认']}</p><p className="text-xs text-green-600">已确认</p></div>
+              <div className="text-center p-3 bg-primary-50 rounded-lg"><p className="text-xl font-semibold text-primary-700">{statusCounts['候补'] || 0}</p><p className="text-xs text-primary-600">候补补位</p></div>
               <div className="text-center p-3 bg-gray-50 rounded-lg"><p className="text-xl font-semibold text-gray-500">{statusCounts['已取消']}</p><p className="text-xs text-gray-400">已取消</p></div>
             </div>
             {canNotify && (
               <div className="mt-4 p-3 bg-green-50 border border-green-200 rounded-lg flex items-center justify-between">
                 <span className="text-sm text-green-700">🎉 人已齐，可以发送成局通知啦！</span>
-                <button onClick={() => { setSelectedNotifyType('成局通知'); setShowNotifyPanel(true); }} className="px-4 py-1.5 bg-green-600 text-white text-sm rounded-lg hover:bg-green-700 transition-colors font-medium">一键发送通知</button>
+                <button onClick={() => { setSelectedNotifyType('成局通知'); setNotifyTab('draft'); setShowNotifyPanel(true); }} className="px-4 py-1.5 bg-green-600 text-white text-sm rounded-lg hover:bg-green-700 transition-colors font-medium">一键发送通知</button>
+              </div>
+            )}
+            {notifyHistory.some(n => n.targetPlayerIds.length > n.respondedIds.length) && (
+              <div className="mt-3 p-3 bg-orange-50 border border-orange-200 rounded-lg flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-orange-500 mt-0.5 flex-shrink-0" />
+                <div className="flex-1">
+                  <p className="text-sm text-orange-800 font-medium">
+                    有 {notifyHistory.filter(n => n.targetPlayerIds.length > n.respondedIds.length).reduce((sum, n) => sum + (n.targetPlayerIds.length - n.respondedIds.length), 0)} 位玩家未回复通知
+                  </p>
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {notifyHistory.filter(n => n.targetPlayerIds.length > n.respondedIds.length).slice(0, 2).map(n => {
+                      const unresp = n.targetPlayerIds.filter(id => !n.respondedIds.includes(id));
+                      return unresp.map(id => {
+                        const name = n.targetPlayerNames[n.targetPlayerIds.indexOf(id)];
+                        return <span key={`${n.id}-${id}`} className="px-2 py-0.5 bg-white border border-orange-200 text-xs text-orange-700 rounded">{name}（{n.type}）</span>;
+                      });
+                    })}
+                  </div>
+                </div>
+                <button onClick={() => { setNotifyTab('history'); setShowNotifyPanel(true); }} className="text-xs text-orange-700 hover:text-orange-900 font-medium">查看详情</button>
               </div>
             )}
           </div>
 
           <div className="flex items-center gap-2 mb-4 flex-wrap">
             <span className="text-sm text-slate-500">筛选：</span>
-            {(['all', '待确认', '已付定金', '已确认', '已取消'] as const).map(status => (
+            {(['all', '待确认', '已付定金', '已确认', '候补', '已取消'] as const).map(status => (
               <button key={status} onClick={() => setFilterStatus(status)} className={`px-3 py-1 rounded-full text-sm font-medium transition-all ${filterStatus === status ? 'bg-primary-600 text-white' : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'}`}>
                 {status === 'all' ? '全部' : status}
               </button>
@@ -221,7 +282,7 @@ export default function Roster() {
                     {editingId === reg.id ? (
                       <div className="space-y-3">
                         <div className="grid grid-cols-4 gap-3">
-                          <div><label className="text-xs text-slate-500">状态</label><select value={editForm.status || ''} onChange={(e) => setEditForm(prev => ({ ...prev, status: e.target.value as RegistrationStatus }))} className="w-full mt-1 px-2 py-1.5 border border-slate-300 rounded text-sm"><option value="待确认">待确认</option><option value="已付定金">已付定金</option><option value="已确认">已确认</option><option value="已取消">已取消</option></select></div>
+                          <div><label className="text-xs text-slate-500">状态</label><select value={editForm.status || ''} onChange={(e) => setEditForm(prev => ({ ...prev, status: e.target.value as RegistrationStatus }))} className="w-full mt-1 px-2 py-1.5 border border-slate-300 rounded text-sm"><option value="待确认">待确认</option><option value="已付定金">已付定金</option><option value="已确认">已确认</option><option value="候补">候补</option><option value="已取消">已取消</option></select></div>
                           <div><label className="text-xs text-slate-500">定金</label><div className="flex items-center gap-2 mt-1"><input type="checkbox" checked={editForm.depositPaid || false} onChange={(e) => setEditForm(prev => ({ ...prev, depositPaid: e.target.checked }))} className="w-4 h-4" /><input type="number" value={editForm.depositAmount || 0} onChange={(e) => setEditForm(prev => ({ ...prev, depositAmount: Number(e.target.value) }))} className="w-20 px-2 py-1.5 border border-slate-300 rounded text-sm" /></div></div>
                           <div><label className="text-xs text-slate-500">支付方式</label><select value={editForm.paymentMethod || ''} onChange={(e) => setEditForm(prev => ({ ...prev, paymentMethod: e.target.value as PaymentMethod }))} className="w-full mt-1 px-2 py-1.5 border border-slate-300 rounded text-sm"><option value="">选择</option><option value="微信">微信</option><option value="支付宝">支付宝</option><option value="现金">现金</option><option value="其他">其他</option></select></div>
                           <div><label className="text-xs text-slate-500">已核验身份</label><div className="mt-1"><input type="checkbox" checked={editForm.idVerified || false} onChange={(e) => setEditForm(prev => ({ ...prev, idVerified: e.target.checked }))} className="w-4 h-4" /></div></div>
@@ -246,7 +307,12 @@ export default function Roster() {
                           <div className="flex items-center gap-3 flex-wrap">
                             <h4 className="font-medium text-slate-900">{reg.playerName}</h4>
                             <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${statusColors[reg.status]}`}>{reg.status}</span>
-                            {reg.assignedRole && <span className={`px-2 py-0.5 rounded text-xs font-medium border ${roleColors[reg.assignedRole as keyof typeof roleColors]}`}>{reg.assignedRole}</span>}
+                            {reg.assignedRole ? (
+                              <span className={`px-2 py-0.5 rounded text-xs font-medium border ${roleColors[reg.assignedRole as keyof typeof roleColors]}`}>{reg.assignedRole}</span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded text-xs font-medium bg-yellow-50 text-yellow-700 border border-yellow-200">待分配角色</span>
+                            )}
+                            {reg.fromWaitlistId && <span className="px-2 py-0.5 rounded text-xs font-medium bg-primary-50 text-primary-700 border border-primary-200">候补转报名</span>}
                           </div>
                           <div className="mt-2 flex items-center gap-4 text-sm text-slate-600 flex-wrap">
                             <span className="flex items-center gap-1"><Phone className="w-3.5 h-3.5 text-slate-400" />{reg.phone}</span>
@@ -265,7 +331,7 @@ export default function Roster() {
                           {reg.idNotes && <p className="mt-1 text-xs text-blue-600">身份证备注：{reg.idNotes}</p>}
                         </div>
                         <div className="flex items-center gap-1 flex-shrink-0">
-                          {(reg.status === '待确认' || reg.status === '已付定金') && (
+                          {(reg.status === '待确认' || reg.status === '已付定金' || reg.status === '候补') && (
                             <button onClick={() => confirmStatus(reg.id, '已确认')} className="p-2 text-green-600 hover:bg-green-50 rounded-lg transition-colors" title="确认报名"><Check className="w-4 h-4" /></button>
                           )}
                           {reg.status !== '已取消' && (
@@ -289,7 +355,7 @@ export default function Roster() {
             <div className="flex items-center justify-between p-6 border-b border-slate-200">
               <div className="flex items-center gap-2">
                 <FileText className="w-5 h-5 text-primary-600" />
-                <h3 className="text-lg font-semibold text-slate-900">通知草稿</h3>
+                <h3 className="text-lg font-semibold text-slate-900">{notifyTab === 'draft' ? '通知草稿' : '发送记录'}</h3>
               </div>
               <button onClick={() => { setShowNotifyPanel(false); setShowPreview(false); }} className="p-2 hover:bg-slate-100 rounded-lg transition-colors">
                 <X className="w-5 h-5 text-slate-500" />
@@ -297,33 +363,44 @@ export default function Roster() {
             </div>
 
             <div className="flex border-b border-slate-200">
-              {(['成局通知', '补位邀请', '定金提醒'] as NotifyType[]).map(type => {
-                const draft = notifyDrafts.find(d => d.type === type);
-                return (
-                  <button
-                    key={type}
-                    onClick={() => { setSelectedNotifyType(type); setShowPreview(false); }}
-                    className={`flex-1 px-4 py-3 text-sm font-medium transition-colors relative ${
-                      selectedNotifyType === type
-                        ? 'text-primary-700 bg-primary-50'
-                        : 'text-slate-500 hover:text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    {type}
-                    {draft && draft.targets.length > 0 && (
-                      <span className={`ml-2 px-1.5 py-0.5 rounded-full text-xs ${
-                        selectedNotifyType === type ? 'bg-primary-200 text-primary-800' : 'bg-slate-200 text-slate-600'
-                      }`}>
-                        {draft.targets.length}人
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
+              <button onClick={() => setNotifyTab('draft')} className={`px-6 py-2.5 text-sm font-medium ${notifyTab === 'draft' ? 'text-primary-700 border-b-2 border-primary-500 bg-primary-50/50' : 'text-slate-500 hover:text-slate-700'}`}>
+                草稿
+              </button>
+              <button onClick={() => setNotifyTab('history')} className={`px-6 py-2.5 text-sm font-medium ${notifyTab === 'history' ? 'text-primary-700 border-b-2 border-primary-500 bg-primary-50/50' : 'text-slate-500 hover:text-slate-700'}`}>
+                历史记录 {notifyHistory.length > 0 && <span className="ml-1 px-1.5 py-0.5 rounded-full text-xs bg-primary-100 text-primary-700">{notifyHistory.length}</span>}
+              </button>
             </div>
 
+            {notifyTab === 'draft' && (
+              <div className="flex border-b border-slate-200">
+                {(['成局通知', '补位邀请', '定金提醒'] as NotifyType[]).map(type => {
+                  const draft = notifyDrafts.find(d => d.type === type);
+                  return (
+                    <button
+                      key={type}
+                      onClick={() => { setSelectedNotifyType(type); setShowPreview(false); }}
+                      className={`flex-1 px-4 py-3 text-sm font-medium transition-colors relative ${
+                        selectedNotifyType === type
+                          ? 'text-primary-700 bg-primary-50'
+                          : 'text-slate-500 hover:text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {type}
+                      {draft && draft.targets.length > 0 && (
+                        <span className={`ml-2 px-1.5 py-0.5 rounded-full text-xs ${
+                          selectedNotifyType === type ? 'bg-primary-200 text-primary-800' : 'bg-slate-200 text-slate-600'
+                        }`}>
+                          {draft.targets.length}人
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             <div className="flex-1 overflow-y-auto p-6">
-              {currentDraft ? (
+              {notifyTab === 'draft' && currentDraft && (
                 <>
                   <div className="mb-4 p-3 bg-slate-50 rounded-lg">
                     <p className="text-sm text-slate-600">
@@ -382,40 +459,130 @@ export default function Roster() {
                     </div>
                   )}
                 </>
-              ) : (
-                <div className="py-8 text-center text-slate-400">暂无草稿</div>
+              )}
+
+              {notifyTab === 'history' && (
+                notifyHistory.length === 0 ? (
+                  <div className="py-12 text-center">
+                    <History className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                    <p className="text-slate-500">暂无发送记录</p>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {notifyHistory.map(record => {
+                      const unresponded = record.targetPlayerIds.filter(id => !record.respondedIds.includes(id));
+                      return (
+                        <div key={record.id} className="p-4 bg-white border border-slate-200 rounded-xl">
+                          <div className="flex items-start justify-between mb-3">
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${
+                                  record.type === '成局通知' ? 'bg-green-100 text-green-700' :
+                                  record.type === '补位邀请' ? 'bg-blue-100 text-blue-700' :
+                                  'bg-yellow-100 text-yellow-700'
+                                }`}>{record.type}</span>
+                                <span className="text-xs text-slate-500">{formatTime(record.sentAt)}</span>
+                              </div>
+                              <p className="text-sm font-medium text-slate-900 mt-1">{record.title}</p>
+                            </div>
+                            <div className="text-right flex-shrink-0">
+                              <p className="text-xs text-slate-500">
+                                <span className="font-medium text-green-600">{record.respondedIds.length}</span>
+                                <span className="text-slate-400"> / </span>
+                                <span className="font-medium text-slate-700">{record.targetPlayerIds.length}</span>
+                                <span className="ml-1">已回复</span>
+                              </p>
+                              {unresponded.length > 0 && <p className="text-xs text-orange-500 mt-0.5">{unresponded.length}人未回应</p>}
+                            </div>
+                          </div>
+
+                          <div className="mb-3 p-2.5 bg-slate-50 rounded-lg">
+                            <p className="text-xs text-slate-600 whitespace-pre-line line-clamp-3">{record.body}</p>
+                          </div>
+
+                          <div>
+                            <p className="text-xs text-slate-500 mb-2">玩家回复：</p>
+                            <div className="flex flex-wrap gap-1.5">
+                              {record.targetPlayerNames.map((name, idx) => {
+                                const pid = record.targetPlayerIds[idx];
+                                const responded = record.respondedIds.includes(pid);
+                                return (
+                                  <div key={pid} className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs border">
+                                    {responded ? (
+                                      <>
+                                        <CheckCircle className="w-3 h-3 text-green-500" />
+                                        <span className="text-green-700 bg-green-50">{name} 已回应</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Clock className="w-3 h-3 text-orange-400" />
+                                        <span className="text-orange-700 bg-orange-50">{name} 未回应</span>
+                                        <button
+                                          onClick={() => markNotifyResponded(record.id, pid)}
+                                          className="ml-1 px-1.5 py-0.5 text-[10px] bg-white border border-slate-200 text-slate-600 rounded hover:bg-slate-50"
+                                          title="模拟已回复"
+                                        >
+                                          标记
+                                        </button>
+                                      </>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )
               )}
             </div>
 
-            <div className="p-4 border-t border-slate-200 flex items-center justify-between bg-slate-50">
-              <button
-                onClick={() => setShowPreview(!showPreview)}
-                className="inline-flex items-center gap-2 px-4 py-2 border border-slate-300 text-slate-700 rounded-lg hover:bg-white transition-colors text-sm font-medium"
-              >
-                <Eye className="w-4 h-4" />
-                {showPreview ? '收起预览' : '预览发送'}
-              </button>
-              <div className="flex items-center gap-2">
+            {notifyTab === 'draft' && (
+              <div className="p-4 border-t border-slate-200 flex items-center justify-between bg-slate-50">
                 <button
-                  onClick={() => { setShowNotifyPanel(false); setShowPreview(false); }}
+                  onClick={() => setShowPreview(!showPreview)}
+                  className="inline-flex items-center gap-2 px-4 py-2 border border-slate-300 text-slate-700 rounded-lg hover:bg-white transition-colors text-sm font-medium"
+                >
+                  <Eye className="w-4 h-4" />
+                  {showPreview ? '收起预览' : '预览发送'}
+                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => { setShowNotifyPanel(false); setShowPreview(false); }}
+                    className="px-4 py-2 border border-slate-300 text-slate-700 rounded-lg hover:bg-white transition-colors text-sm font-medium"
+                  >
+                    取消
+                  </button>
+                  <button
+                    onClick={handleSendNotify}
+                    disabled={!currentDraft || currentDraft.targets.length === 0}
+                    className="inline-flex items-center gap-2 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <Send className="w-4 h-4" />
+                    确认发送 ({currentDraft?.targets.length || 0}人)
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {notifyTab === 'history' && (
+              <div className="p-4 border-t border-slate-200 flex items-center justify-end bg-slate-50">
+                <button
+                  onClick={() => { setNotifyTab('draft'); }}
                   className="px-4 py-2 border border-slate-300 text-slate-700 rounded-lg hover:bg-white transition-colors text-sm font-medium"
                 >
-                  取消
+                  返回草稿
                 </button>
                 <button
-                  onClick={() => {
-                    alert(`${currentDraft?.type}已发送给 ${currentDraft?.targets.length || 0} 位玩家！`);
-                    setShowNotifyPanel(false);
-                    setShowPreview(false);
-                  }}
-                  disabled={!currentDraft || currentDraft.targets.length === 0}
-                  className="inline-flex items-center gap-2 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+                  onClick={() => { setShowNotifyPanel(false); }}
+                  className="ml-2 px-4 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700 transition-colors text-sm font-medium"
                 >
-                  <Send className="w-4 h-4" />
-                  确认发送 ({currentDraft?.targets.length || 0}人)
+                  关闭
                 </button>
               </div>
-            </div>
+            )}
           </div>
         </div>
       )}

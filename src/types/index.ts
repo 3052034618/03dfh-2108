@@ -6,6 +6,10 @@ export type RegistrationStatus = '待确认' | '已付定金' | '已确认' | '�
 
 export type PaymentMethod = '微信' | '支付宝' | '现金' | '其他';
 
+export type WaitlistInviteStatus = '已邀请' | '已读' | '已确认' | '已拒绝';
+
+export type NotifyType = '成局通知' | '补位邀请' | '定金提醒';
+
 export interface DepositRule {
   amount: number;
   refundDeadlineHours: number;
@@ -53,6 +57,16 @@ export interface PlayerRegistration {
   status: RegistrationStatus;
   notes?: string;
   createdAt: string;
+  fromWaitlistId?: string;
+}
+
+export interface WaitlistInviteRecord {
+  sessionId: string;
+  status: WaitlistInviteStatus;
+  invitedAt: string;
+  readAt?: string;
+  respondedAt?: string;
+  assignedRole?: RoleType;
 }
 
 export interface WaitlistPlayer {
@@ -67,7 +81,19 @@ export interface WaitlistPlayer {
   targetScripts?: string[];
   notes?: string;
   createdAt: string;
-  invitedSessions: string[];
+  invitedSessions: WaitlistInviteRecord[];
+}
+
+export interface NotifyRecord {
+  id: string;
+  sessionId: string;
+  type: NotifyType;
+  title: string;
+  body: string;
+  targetPlayerIds: string[];
+  targetPlayerNames: string[];
+  respondedIds: string[];
+  sentAt: string;
 }
 
 export interface StoreInfo {
@@ -76,4 +102,24 @@ export interface StoreInfo {
   city: string;
   address?: string;
   contact?: string;
+}
+
+export interface PaymentFollowup {
+  sessionId: string;
+  paid: number;
+  unpaid: number;
+  totalAmount: number;
+  refundDeadline: string;
+  urgent: boolean;
+}
+
+export interface PaymentFollowupItem {
+  session: Session;
+  paid: number;
+  paidAmount: number;
+  unpaid: number;
+  unpaidAmount: number;
+  refundDeadline: string;
+  urgent: boolean;
+  unpaidPlayers: string[];
 }

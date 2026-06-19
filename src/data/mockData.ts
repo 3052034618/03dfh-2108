@@ -1,4 +1,4 @@
-import type { Session, PlayerRegistration, WaitlistPlayer, RoleType } from '../types';
+import type { Session, PlayerRegistration, WaitlistPlayer, RoleType, NotifyRecord } from '../types';
 
 const today = new Date();
 const formatDate = (date: Date) => {
@@ -219,7 +219,7 @@ export const mockRegistrations: PlayerRegistration[] = [
     phone: '136****3456',
     wechatId: 'zhangwei_dada',
     preferredRoles: ['菠萝头'],
-    assignedRole: '菠萝头',
+    assignedRole: undefined,
     depositPaid: false,
     idVerified: false,
     status: '待确认',
@@ -337,7 +337,13 @@ export const mockWaitlist: WaitlistPlayer[] = [
     targetScripts: ['雾都夜行', '年轮'],
     notes: '硬核玩家，菠萝头本头',
     createdAt: new Date().toISOString(),
-    invitedSessions: ['s1'],
+    invitedSessions: [
+      {
+        sessionId: 's1',
+        status: '已邀请',
+        invitedAt: new Date(Date.now() - 3600 * 1000).toISOString(),
+      },
+    ],
   },
   {
     id: 'w3',
@@ -388,7 +394,14 @@ export const mockWaitlist: WaitlistPlayer[] = [
     willingCrossCity: true,
     notes: '老玩家，什么位都能补',
     createdAt: new Date().toISOString(),
-    invitedSessions: ['s6'],
+    invitedSessions: [
+      {
+        sessionId: 's6',
+        status: '已读',
+        invitedAt: new Date(Date.now() - 7200 * 1000).toISOString(),
+        readAt: new Date(Date.now() - 3600 * 1000).toISOString(),
+      },
+    ],
   },
   {
     id: 'w6',
@@ -409,6 +422,20 @@ export const mockWaitlist: WaitlistPlayer[] = [
   },
 ];
 
+export const mockNotifyRecords: NotifyRecord[] = [
+  {
+    id: 'n1',
+    sessionId: 's1',
+    type: '补位邀请',
+    title: '📢 补位邀请：《雾都夜行》差你一个！',
+    body: '嗨！《雾都夜行》还差几位玩家就能成局啦！\n\n时间：2026-06-21 19:00\n门店：上海 · 迷境剧本杀·静安店\n定金：¥100\n\n如果你有时间，快来补位吧！回复"确认"即可锁定名额。',
+    targetPlayerIds: ['w2'],
+    targetPlayerNames: ['郑浩然'],
+    respondedIds: [],
+    sentAt: new Date(Date.now() - 3600 * 1000).toISOString(),
+  },
+];
+
 export const roleColors: Record<RoleType, string> = {
   '菠萝头': 'bg-yellow-100 text-yellow-800 border-yellow-300',
   '情感位': 'bg-pink-100 text-pink-800 border-pink-300',
@@ -425,4 +452,11 @@ export const statusColors: Record<string, string> = {
   '待补位': 'bg-red-100 text-red-700',
   '已取消': 'bg-gray-100 text-gray-500',
   '已结束': 'bg-gray-100 text-gray-500',
+};
+
+export const inviteStatusColors: Record<string, string> = {
+  '已邀请': 'bg-primary-100 text-primary-700',
+  '已读': 'bg-blue-100 text-blue-700',
+  '已确认': 'bg-green-100 text-green-700',
+  '已拒绝': 'bg-red-100 text-red-700',
 };

@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { Calendar, Users, Plus, UserPlus, LayoutDashboard } from 'lucide-react';
+import { Calendar, Users, Plus, UserPlus, LayoutDashboard, Wallet } from 'lucide-react';
 
 interface LayoutProps {
   children: ReactNode;
@@ -14,6 +14,7 @@ export default function Layout({ children }: LayoutProps) {
     { path: '/sessions/new', label: '创建场次', icon: Plus },
     { path: '/waitlist', label: '候补池', icon: UserPlus },
     { path: '/roster', label: '名单确认', icon: Users },
+    { path: '/payment', label: '收款跟进', icon: Wallet },
   ];
 
   return (

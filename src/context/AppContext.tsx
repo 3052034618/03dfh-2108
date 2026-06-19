@@ -1,12 +1,22 @@
 import { createContext, useContext, useState, useCallback, useEffect } from 'react';
 import type { ReactNode } from 'react';
-import type { Session, PlayerRegistration, WaitlistPlayer, RegistrationStatus } from '../types';
-import { mockSessions, mockRegistrations, mockWaitlist } from '../data/mockData';
+import type {
+  Session,
+  PlayerRegistration,
+  WaitlistPlayer,
+  RegistrationStatus,
+  NotifyRecord,
+  WaitlistInviteStatus,
+  RoleType,
+  PaymentFollowupItem,
+} from '../types';
+import { mockSessions, mockRegistrations, mockWaitlist, mockNotifyRecords } from '../data/mockData';
 
 const STORAGE_KEYS = {
   sessions: 'xunben_sessions',
   registrations: 'xunben_registrations',
   waitlist: 'xunben_waitlist',
+  notifyRecords: 'xunben_notify_records',
   initialized: 'xunben_initialized',
 };
 
@@ -38,24 +48,51 @@ function getInitialData<T>(key: string, fallback: T): T {
   return fallback;
 }
 
+function genId(prefix: string) {
+  return prefix + Date.now() + Math.random().toString(36).slice(2, 6);
+}
+
+function addHours(date: Date, hours: number) {
+  return new Date(date.getTime() + hours * 60 * 60 * 1000);
+}
+
 interface AppContextType {
   sessions: Session[];
   registrations: PlayerRegistration[];
   waitlist: WaitlistPlayer[];
+  notifyRecords: NotifyRecord[];
+
   addSession: (session: Omit<Session, 'id' | 'createdAt' | 'shareToken' | 'status'>) => void;
   updateSession: (id: string, updates: Partial<Session>) => void;
   deleteSession: (id: string) => void;
   addRegistration: (reg: Omit<PlayerRegistration, 'id' | 'createdAt' | 'status'> & { status?: RegistrationStatus }) => void;
   updateRegistration: (id: string, updates: Partial<PlayerRegistration>) => void;
   deleteRegistration: (id: string) => void;
+
   addWaitlistPlayer: (player: Omit<WaitlistPlayer, 'id' | 'createdAt' | 'invitedSessions'>) => void;
   inviteWaitlistPlayer: (playerId: string, sessionId: string) => void;
   batchInviteWaitlistPlayers: (playerIds: string[], sessionId: string) => void;
+  updateWaitlistInviteStatus: (playerId: string, sessionId: string, status: WaitlistInviteStatus, assignedRole?: RoleType) => void;
+  convertWaitlistToRegistration: (playerId: string, sessionId: string, assignedRole?: RoleType) => PlayerRegistration | undefined;
+
+  addNotifyRecord: (record: Omit<NotifyRecord, 'id' | 'sentAt'>) => void;
+  markNotifyResponded: (notifyId: string, playerId: string) => void;
+
   getSessionById: (id: string) => Session | undefined;
   getRegistrationsBySession: (sessionId: string) => PlayerRegistration[];
   getConfirmedCount: (sessionId: string) => number;
   getSessionStatus: (sessionId: string) => Session['status'];
-  getRoleFillingInfo: (sessionId: string) => { role: string; need: number; has: number; players: { name: string; role: string }[] }[];
+  getRoleFillingInfo: (sessionId: string) => {
+    role: string;
+    need: number;
+    has: number;
+    unassigned: number;
+    players: { name: string; role: string; assigned: boolean }[];
+  }[];
+  getInviteRecordsBySession: (sessionId: string) => { player: WaitlistPlayer; record: WaitlistPlayer['invitedSessions'][number] }[];
+  getNotifyRecordsBySession: (sessionId: string) => NotifyRecord[];
+  getPaymentFollowups: () => PaymentFollowupItem[];
+
   resetToMockData: () => void;
 }
 
@@ -65,6 +102,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [sessions, setSessions] = useState<Session[]>(() => getInitialData(STORAGE_KEYS.sessions, mockSessions));
   const [registrations, setRegistrations] = useState<PlayerRegistration[]>(() => getInitialData(STORAGE_KEYS.registrations, mockRegistrations));
   const [waitlist, setWaitlist] = useState<WaitlistPlayer[]>(() => getInitialData(STORAGE_KEYS.waitlist, mockWaitlist));
+  const [notifyRecords, setNotifyRecords] = useState<NotifyRecord[]>(() => getInitialData(STORAGE_KEYS.notifyRecords, mockNotifyRecords));
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.initialized, 'true');
@@ -73,11 +111,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => { saveToStorage(STORAGE_KEYS.sessions, sessions); }, [sessions]);
   useEffect(() => { saveToStorage(STORAGE_KEYS.registrations, registrations); }, [registrations]);
   useEffect(() => { saveToStorage(STORAGE_KEYS.waitlist, waitlist); }, [waitlist]);
+  useEffect(() => { saveToStorage(STORAGE_KEYS.notifyRecords, notifyRecords); }, [notifyRecords]);
 
   const addSession = useCallback((sessionData: Omit<Session, 'id' | 'createdAt' | 'shareToken' | 'status'>) => {
     const newSession: Session = {
       ...sessionData,
-      id: 's' + Date.now(),
+      id: genId('s'),
       createdAt: new Date().toISOString(),
       shareToken: 'token_' + Math.random().toString(36).substring(2, 10),
       status: '招募中',
@@ -97,11 +136,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const addRegistration = useCallback((regData: Omit<PlayerRegistration, 'id' | 'createdAt' | 'status'> & { status?: RegistrationStatus }) => {
     const newReg: PlayerRegistration = {
       ...regData,
-      id: 'r' + Date.now(),
+      id: genId('r'),
       createdAt: new Date().toISOString(),
       status: regData.status || '待确认',
     };
     setRegistrations(prev => [...prev, newReg]);
+    return newReg;
   }, []);
 
   const updateRegistration = useCallback((id: string, updates: Partial<PlayerRegistration>) => {
@@ -115,7 +155,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const addWaitlistPlayer = useCallback((playerData: Omit<WaitlistPlayer, 'id' | 'createdAt' | 'invitedSessions'>) => {
     const newPlayer: WaitlistPlayer = {
       ...playerData,
-      id: 'w' + Date.now(),
+      id: genId('w'),
       createdAt: new Date().toISOString(),
       invitedSessions: [],
     };
@@ -123,19 +163,92 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const inviteWaitlistPlayer = useCallback((playerId: string, sessionId: string) => {
-    setWaitlist(prev => prev.map(p =>
-      p.id === playerId
-        ? { ...p, invitedSessions: [...new Set([...p.invitedSessions, sessionId])] }
-        : p
-    ));
+    setWaitlist(prev => prev.map(p => {
+      if (p.id !== playerId) return p;
+      if (p.invitedSessions.some(r => r.sessionId === sessionId)) return p;
+      return {
+        ...p,
+        invitedSessions: [
+          ...p.invitedSessions,
+          { sessionId, status: '已邀请', invitedAt: new Date().toISOString() },
+        ],
+      };
+    }));
   }, []);
 
   const batchInviteWaitlistPlayers = useCallback((playerIds: string[], sessionId: string) => {
     setWaitlist(prev => prev.map(p => {
-      if (playerIds.includes(p.id)) {
-        return { ...p, invitedSessions: [...new Set([...p.invitedSessions, sessionId])] };
-      }
-      return p;
+      if (!playerIds.includes(p.id)) return p;
+      if (p.invitedSessions.some(r => r.sessionId === sessionId)) return p;
+      return {
+        ...p,
+        invitedSessions: [
+          ...p.invitedSessions,
+          { sessionId, status: '已邀请', invitedAt: new Date().toISOString() },
+        ],
+      };
+    }));
+  }, []);
+
+  const updateWaitlistInviteStatus = useCallback((playerId: string, sessionId: string, status: WaitlistInviteStatus, assignedRole?: RoleType) => {
+    setWaitlist(prev => prev.map(p => {
+      if (p.id !== playerId) return p;
+      return {
+        ...p,
+        invitedSessions: p.invitedSessions.map(r => {
+          if (r.sessionId !== sessionId) return r;
+          const now = new Date().toISOString();
+          const update: WaitlistPlayer['invitedSessions'][number] = { ...r, status };
+          if (status === '已读' && !r.readAt) update.readAt = now;
+          if ((status === '已确认' || status === '已拒绝') && !r.respondedAt) update.respondedAt = now;
+          if (assignedRole) update.assignedRole = assignedRole;
+          return update;
+        }),
+      };
+    }));
+  }, []);
+
+  const convertWaitlistToRegistration = useCallback((playerId: string, sessionId: string, assignedRole?: RoleType) => {
+    const player = waitlist.find(p => p.id === playerId);
+    if (!player) return undefined;
+
+    const session = sessions.find(s => s.id === sessionId);
+    if (!session) return undefined;
+
+    updateWaitlistInviteStatus(playerId, sessionId, '已确认', assignedRole);
+
+    const newReg: PlayerRegistration = {
+      id: genId('r'),
+      sessionId,
+      playerName: player.playerName,
+      phone: player.phone,
+      wechatId: player.wechatId,
+      preferredRoles: player.preferredRoles,
+      assignedRole: assignedRole || player.preferredRoles[0],
+      depositPaid: false,
+      idVerified: false,
+      status: '候补',
+      createdAt: new Date().toISOString(),
+      fromWaitlistId: playerId,
+    };
+    setRegistrations(prev => [...prev, newReg]);
+    return newReg;
+  }, [waitlist, sessions, updateWaitlistInviteStatus]);
+
+  const addNotifyRecord = useCallback((record: Omit<NotifyRecord, 'id' | 'sentAt'>) => {
+    const newRecord: NotifyRecord = {
+      ...record,
+      id: genId('n'),
+      sentAt: new Date().toISOString(),
+    };
+    setNotifyRecords(prev => [newRecord, ...prev]);
+  }, []);
+
+  const markNotifyResponded = useCallback((notifyId: string, playerId: string) => {
+    setNotifyRecords(prev => prev.map(r => {
+      if (r.id !== notifyId) return r;
+      if (r.respondedIds.includes(playerId)) return r;
+      return { ...r, respondedIds: [...r.respondedIds, playerId] };
     }));
   }, []);
 
@@ -168,22 +281,84 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const getRoleFillingInfo = useCallback((sessionId: string) => {
     const session = sessions.find(s => s.id === sessionId);
     if (!session) return [];
-    const regs = registrations.filter(r => r.sessionId === sessionId && (r.status === '已确认' || r.status === '已付定金'));
+    const regs = registrations.filter(r => r.sessionId === sessionId && (r.status === '已确认' || r.status === '已付定金' || r.status === '候补'));
+
+    const assignedRegs = regs.filter(r => r.assignedRole);
+    const unassignedRegs = regs.filter(r => !r.assignedRole);
+
     return session.roleSlots.map(slot => {
-      const playersInSlot = regs.filter(r => r.assignedRole === slot.roleType || (!r.assignedRole && r.preferredRoles.includes(slot.roleType)));
+      const playersInSlot = assignedRegs
+        .filter(r => r.assignedRole === slot.roleType)
+        .map(r => ({ name: r.playerName, role: r.assignedRole || '待分配', assigned: true }));
+
       return {
         role: slot.roleType,
         need: slot.count,
         has: playersInSlot.length,
-        players: playersInSlot.map(r => ({ name: r.playerName, role: r.assignedRole || r.preferredRoles[0] || '未分配' })),
+        unassigned: unassignedRegs.length,
+        players: playersInSlot,
       };
     });
   }, [sessions, registrations]);
+
+  const getInviteRecordsBySession = useCallback((sessionId: string) => {
+    const result: { player: WaitlistPlayer; record: WaitlistPlayer['invitedSessions'][number] }[] = [];
+    waitlist.forEach(player => {
+      player.invitedSessions.forEach(record => {
+        if (record.sessionId === sessionId) {
+          result.push({ player, record });
+        }
+      });
+    });
+    return result.sort((a, b) => b.record.invitedAt.localeCompare(a.record.invitedAt));
+  }, [waitlist]);
+
+  const getNotifyRecordsBySession = useCallback((sessionId: string) => {
+    return notifyRecords.filter(r => r.sessionId === sessionId).sort((a, b) => b.sentAt.localeCompare(a.sentAt));
+  }, [notifyRecords]);
+
+  const getPaymentFollowups = useCallback(() => {
+    return sessions
+      .filter(s => {
+        const status = getSessionStatus(s.id);
+        return status === '招募中' || status === '差几人' || status === '待补位';
+      })
+      .map(session => {
+        const sessionRegs = getRegistrationsBySession(session.id);
+        const activeRegs = sessionRegs.filter(r => r.status !== '已取消');
+        const paidRegs = activeRegs.filter(r => r.depositPaid);
+        const unpaidRegs = activeRegs.filter(r => !r.depositPaid);
+
+        const sessionDate = new Date(`${session.date}T${session.startTime}`);
+        const refundDeadline = addHours(sessionDate, -session.depositRule.refundDeadlineHours);
+        const now = new Date();
+        const hoursToDeadline = (refundDeadline.getTime() - now.getTime()) / (1000 * 60 * 60);
+        const urgent = hoursToDeadline < 24 && hoursToDeadline > 0;
+
+        return {
+          session,
+          paid: paidRegs.length,
+          paidAmount: paidRegs.reduce((sum, r) => sum + (r.depositAmount || session.depositRule.amount), 0),
+          unpaid: unpaidRegs.length,
+          unpaidAmount: unpaidRegs.length * session.depositRule.amount,
+          refundDeadline: refundDeadline.toLocaleString('zh-CN', {
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
+          urgent,
+          unpaidPlayers: unpaidRegs.map(r => r.playerName),
+        };
+      })
+      .sort((a, b) => (b.urgent ? 1 : 0) - (a.urgent ? 1 : 0) || a.session.date.localeCompare(b.session.date));
+  }, [sessions, getSessionStatus, getRegistrationsBySession]);
 
   const resetToMockData = useCallback(() => {
     setSessions(mockSessions);
     setRegistrations(mockRegistrations);
     setWaitlist(mockWaitlist);
+    setNotifyRecords(mockNotifyRecords);
   }, []);
 
   return (
@@ -191,6 +366,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       sessions,
       registrations,
       waitlist,
+      notifyRecords,
       addSession,
       updateSession,
       deleteSession,
@@ -200,11 +376,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       addWaitlistPlayer,
       inviteWaitlistPlayer,
       batchInviteWaitlistPlayers,
+      updateWaitlistInviteStatus,
+      convertWaitlistToRegistration,
+      addNotifyRecord,
+      markNotifyResponded,
       getSessionById,
       getRegistrationsBySession,
       getConfirmedCount,
       getSessionStatus,
       getRoleFillingInfo,
+      getInviteRecordsBySession,
+      getNotifyRecordsBySession,
+      getPaymentFollowups,
       resetToMockData,
     }}>
       {children}
