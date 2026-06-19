@@ -42,6 +42,7 @@ export default function PaymentFollowup() {
           targetPlayerIds: unpaidRegs.map(r => r.id),
           targetPlayerNames: unpaidRegs.map(r => r.playerName),
           respondedIds: [],
+          rejectedIds: [],
         });
         count += unpaidRegs.length;
       }

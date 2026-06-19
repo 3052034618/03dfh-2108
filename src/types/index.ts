@@ -93,6 +93,7 @@ export interface NotifyRecord {
   targetPlayerIds: string[];
   targetPlayerNames: string[];
   respondedIds: string[];
+  rejectedIds: string[];
   sentAt: string;
 }
 
@@ -122,4 +123,34 @@ export interface PaymentFollowupItem {
   refundDeadline: string;
   urgent: boolean;
   unpaidPlayers: string[];
+}
+
+export type TimelineEventType =
+  | 'invite_sent'
+  | 'player_responded'
+  | 'converted_to_reg'
+  | 'deposit_reminder'
+  | 'deposit_paid'
+  | 'session_confirmed'
+  | 'session_full';
+
+export interface TimelineEvent {
+  id: string;
+  type: TimelineEventType;
+  time: string;
+  title: string;
+  description: string;
+  playerName?: string;
+  playerId?: string;
+  notifyId?: string;
+}
+
+export interface RoleFillingDetail {
+  role: RoleType;
+  need: number;
+  has: number;
+  assignedPlayers: { name: string; role: RoleType; assigned: true }[];
+  unassignedRegs: { name: string; status: RegistrationStatus }[];
+  rejectedWaitlist: { name: string }[];
+  missing: number;
 }

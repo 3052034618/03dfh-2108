@@ -432,6 +432,7 @@ export const mockNotifyRecords: NotifyRecord[] = [
     targetPlayerIds: ['w2'],
     targetPlayerNames: ['郑浩然'],
     respondedIds: [],
+    rejectedIds: [],
     sentAt: new Date(Date.now() - 3600 * 1000).toISOString(),
   },
 ];

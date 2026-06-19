@@ -12,6 +12,7 @@ export default function Dashboard() {
     getSessionStatus,
     getRegistrationsBySession,
     getRoleFillingInfo,
+    getRoleFillingDetail,
     getInviteRecordsBySession,
     resetToMockData,
   } = useApp();
@@ -57,7 +58,7 @@ export default function Dashboard() {
   const needFillCount = sessions.filter(s => getSessionStatus(s.id) === '待补位').length;
 
   const detailSession = detailSessionId ? sessions.find(s => s.id === detailSessionId) : null;
-  const detailFilling = detailSessionId ? getRoleFillingInfo(detailSessionId) : [];
+  const detailFillingDetail = detailSessionId ? getRoleFillingDetail(detailSessionId) : [];
   const detailRegs = detailSessionId ? getRegistrationsBySession(detailSessionId) : [];
   const detailConfirmed = detailRegs.filter(r => r.status === '待确认' || r.status === '已确认' || r.status === '已付定金' || r.status === '候补');
   const detailUnassigned = detailConfirmed.filter(r => !r.assignedRole);
@@ -245,40 +246,78 @@ export default function Dashboard() {
                   </div>
                 )}
 
-                <h5 className="text-sm font-semibold text-slate-700 mb-3">角色占位情况</h5>
+                <h5 className="text-sm font-semibold text-slate-700 mb-3">角色占位分层</h5>
                 <div className="space-y-3">
-                  {detailFilling.map(rf => {
+                  {detailFillingDetail.map(rf => {
                     const isFilled = rf.has >= rf.need;
+                    const allRejected = [...new Set(rf.rejectedWaitlist.map(w => w.name))];
                     return (
                       <div key={rf.role} className={`p-3 rounded-lg border ${isFilled ? 'bg-green-50 border-green-200' : 'bg-white border-slate-200'}`}>
                         <div className="flex items-center justify-between mb-2">
                           <span className={`px-2 py-0.5 rounded text-xs font-medium border ${roleColors[rf.role as keyof typeof roleColors]}`}>{rf.role}</span>
                           <span className={`text-sm font-semibold ${isFilled ? 'text-green-600' : 'text-slate-700'}`}>
-                            {rf.has}/{rf.need} {isFilled ? '✓' : `缺${rf.need - rf.has}人`}
+                            {rf.has}/{rf.need} {isFilled ? '✓' : `缺${rf.missing}人`}
                           </span>
                         </div>
-                        <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden mb-2">
+                        <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden mb-3">
                           <div className={`h-full rounded-full transition-all ${isFilled ? 'bg-green-500' : 'bg-primary-500'}`}
                             style={{ width: `${(rf.has / rf.need) * 100}%` }}></div>
                         </div>
-                        {rf.players.length > 0 ? (
-                          <div className="flex flex-wrap gap-1">
-                            {rf.players.map((p, i) => (
-                              <span key={i} className="px-2 py-0.5 bg-white border border-slate-200 text-xs text-slate-600 rounded">
-                                {p.name}
-                              </span>
-                            ))}
-                            {Array.from({ length: Math.max(0, rf.need - rf.has) }).map((_, i) => (
-                              <span key={`empty-${i}`} className="px-2 py-0.5 bg-slate-50 border border-dashed border-slate-300 text-xs text-slate-400 rounded">
-                                空位
-                              </span>
-                            ))}
+
+                        {rf.assignedPlayers.length > 0 && (
+                          <div className="mb-3">
+                            <p className="text-[11px] text-slate-500 mb-1.5 flex items-center gap-1">
+                              <CheckCircle className="w-3 h-3 text-green-500" />已占角色
+                            </p>
+                            <div className="flex flex-wrap gap-1">
+                              {rf.assignedPlayers.map((p, i) => (
+                                <span key={i} className="px-2 py-0.5 bg-green-50 border border-green-200 text-xs text-green-700 rounded">
+                                  {p.name}
+                                </span>
+                              ))}
+                            </div>
                           </div>
-                        ) : (
-                          <div className="flex flex-wrap gap-1">
-                            {Array.from({ length: rf.need }).map((_, i) => (
-                              <span key={i} className="px-2 py-0.5 bg-slate-50 border border-dashed border-slate-300 text-xs text-slate-400 rounded">空位</span>
-                            ))}
+                        )}
+
+                        {rf.unassignedRegs.length > 0 && (
+                          <div className="mb-3">
+                            <p className="text-[11px] text-slate-500 mb-1.5 flex items-center gap-1">
+                              <Clock className="w-3 h-3 text-yellow-500" />待分配报名（{rf.unassignedRegs.length}人）
+                            </p>
+                            <div className="flex flex-wrap gap-1">
+                              {rf.unassignedRegs.map((p, i) => (
+                                <span key={i} className="px-2 py-0.5 bg-yellow-50 border border-yellow-200 text-xs text-yellow-700 rounded">
+                                  {p.name} · {p.status}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {allRejected.length > 0 && (
+                          <div>
+                            <p className="text-[11px] text-slate-500 mb-1.5 flex items-center gap-1">
+                              <XCircle className="w-3 h-3 text-red-400" />已拒绝候补（不计入）
+                            </p>
+                            <div className="flex flex-wrap gap-1">
+                              {allRejected.map((name, i) => (
+                                <span key={i} className="px-2 py-0.5 bg-slate-50 border border-slate-200 text-xs text-slate-400 rounded line-through">
+                                  {name}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {rf.missing > 0 && (
+                          <div className="mt-2 pt-2 border-t border-dashed border-slate-200">
+                            <div className="flex flex-wrap gap-1">
+                              {Array.from({ length: rf.missing }).map((_, i) => (
+                                <span key={i} className="px-2 py-0.5 bg-slate-50 border border-dashed border-slate-300 text-xs text-slate-400 rounded">
+                                  空位
+                                </span>
+                              ))}
+                            </div>
                           </div>
                         )}
                       </div>

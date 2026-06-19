@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useCallback } from 'react';
 import { useApp } from '../context/AppContext';
 import { roleColors, inviteStatusColors } from '../data/mockData';
 import type { RoleType, WaitlistPlayer, WaitlistInviteStatus } from '../types';
@@ -26,6 +26,7 @@ export default function Waitlist() {
     updateWaitlistInviteStatus,
     convertWaitlistToRegistration,
     addNotifyRecord,
+    getRegistrationsBySession,
   } = useApp();
 
   const [selectedSessionId, setSelectedSessionId] = useState('');
@@ -42,6 +43,11 @@ export default function Waitlist() {
   const sessionStatus = selectedSessionId ? getSessionStatus(selectedSessionId) : null;
   const roleFilling = selectedSessionId ? getRoleFillingInfo(selectedSessionId) : [];
   const inviteRecords = selectedSessionId ? getInviteRecordsBySession(selectedSessionId) : [];
+  const sessionRegistrations = selectedSessionId ? getRegistrationsBySession(selectedSessionId) : [];
+
+  const isConvertedToRegistration = useCallback((playerId: string) => {
+    return sessionRegistrations.some(r => r.fromWaitlistId === playerId);
+  }, [sessionRegistrations]);
 
   const recruitableSessions = useMemo(() => {
     return sessions.filter(s => {
@@ -187,6 +193,7 @@ export default function Waitlist() {
       targetPlayerIds: selectedPlayers.map(p => p.id),
       targetPlayerNames: selectedPlayers.map(p => p.playerName),
       respondedIds: [],
+      rejectedIds: [],
     });
 
     setCheckedPlayerIds(new Set());
@@ -590,14 +597,27 @@ export default function Waitlist() {
                                   </button>
                                 </>
                               )}
-                              {record.status === '已确认' && !inviteRecords.flatMap(i => i.record).some(r => r.sessionId === selectedSessionId && r.assignedRole === record.assignedRole && r.sessionId) && (
-                                <button
-                                  onClick={() => handleConvertToRegistration(player.id)}
-                                  className="inline-flex items-center gap-1 px-3 py-1.5 bg-primary-600 text-white text-xs rounded-lg hover:bg-primary-700 transition-colors font-medium"
-                                >
-                                  <ArrowRight className="w-3 h-3" />
-                                  转报名名单
-                                </button>
+                              {record.status === '已确认' && (
+                                isConvertedToRegistration(player.id) ? (
+                                  <span className="inline-flex items-center gap-1 px-3 py-1.5 bg-slate-100 text-slate-500 text-xs rounded-lg font-medium cursor-not-allowed">
+                                    <Check className="w-3 h-3" />
+                                    已转报名
+                                  </span>
+                                ) : (
+                                  <button
+                                    onClick={() => handleConvertToRegistration(player.id)}
+                                    className="inline-flex items-center gap-1 px-3 py-1.5 bg-primary-600 text-white text-xs rounded-lg hover:bg-primary-700 transition-colors font-medium"
+                                  >
+                                    <ArrowRight className="w-3 h-3" />
+                                    转报名名单
+                                  </button>
+                                )
+                              )}
+                              {record.status === '已拒绝' && (
+                                <span className="inline-flex items-center gap-1 px-3 py-1.5 bg-red-50 text-red-500 text-xs rounded-lg font-medium">
+                                  <X className="w-3 h-3" />
+                                  已拒绝补位
+                                </span>
                               )}
                             </div>
                           </div>

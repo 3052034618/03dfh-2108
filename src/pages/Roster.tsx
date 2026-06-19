@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import { roleColors, statusColors } from '../data/mockData';
 import type { PlayerRegistration, RegistrationStatus, PaymentMethod, RoleType, NotifyType } from '../types';
-import { Check, X, Clock, MapPin, User, Phone, MessageSquare, Send, Edit2, Mail, Eye, FileText, History, AlertCircle, CheckCircle } from 'lucide-react';
+import { Check, X, Clock, MapPin, User, Phone, MessageSquare, Send, Edit2, Mail, Eye, FileText, History, AlertCircle, CheckCircle, XCircle, TrendingUp, ArrowRight, DollarSign, UserCheck, UserX, Users } from 'lucide-react';
 
 interface NotifyDraft {
   type: NotifyType;
@@ -39,6 +39,8 @@ export default function Roster() {
     getNotifyRecordsBySession,
     addNotifyRecord,
     markNotifyResponded,
+    getSessionTimeline,
+    getPaymentFollowups,
   } = useApp();
 
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -47,22 +49,57 @@ export default function Roster() {
   const [showNotifyPanel, setShowNotifyPanel] = useState(false);
   const [selectedNotifyType, setSelectedNotifyType] = useState<NotifyType>('成局通知');
   const [showPreview, setShowPreview] = useState(false);
-  const [notifyTab, setNotifyTab] = useState<'draft' | 'history'>('draft');
+  const [notifyTab, setNotifyTab] = useState<'draft' | 'history' | 'timeline'>('draft');
   const [historyFilterType, setHistoryFilterType] = useState<NotifyType | 'all'>('all');
+  const [historyFilterResponse, setHistoryFilterResponse] = useState<'all' | 'responded' | 'unresponded' | 'rejected'>('all');
+  const [historyFilterTime, setHistoryFilterTime] = useState<'all' | 'today' | 'last3' | 'last7'>('all');
 
   const currentSession = sessionId ? getSessionById(sessionId) : null;
   const registrations = sessionId ? getRegistrationsBySession(sessionId) : [];
   const confirmedCount = sessionId ? getConfirmedCount(sessionId) : 0;
   const notifyHistory = sessionId ? getNotifyRecordsBySession(sessionId) : [];
+  const timelineEvents = sessionId ? getSessionTimeline(sessionId) : [];
+  const paymentFollowup = sessionId ? getPaymentFollowups().find(f => f.session.id === sessionId) : null;
   const filteredNotifyHistory = useMemo(() => {
-    if (historyFilterType === 'all') return notifyHistory;
-    return notifyHistory.filter(n => n.type === historyFilterType);
-  }, [notifyHistory, historyFilterType]);
+    let result = [...notifyHistory];
+    if (historyFilterType !== 'all') {
+      result = result.filter(n => n.type === historyFilterType);
+    }
+    if (historyFilterResponse !== 'all') {
+      result = result.filter(n => {
+        const hasResponded = n.respondedIds.length > 0;
+        const hasRejected = n.rejectedIds.length > 0;
+        const hasUnresponded = n.targetPlayerIds.some(id => !n.respondedIds.includes(id) && !n.rejectedIds.includes(id));
+        if (historyFilterResponse === 'responded') return hasResponded;
+        if (historyFilterResponse === 'rejected') return hasRejected;
+        if (historyFilterResponse === 'unresponded') return hasUnresponded;
+        return true;
+      });
+    }
+    if (historyFilterTime !== 'all') {
+      const cutoff = new Date();
+      if (historyFilterTime === 'today') {
+        cutoff.setHours(0, 0, 0, 0);
+      } else if (historyFilterTime === 'last3') {
+        cutoff.setDate(cutoff.getDate() - 3);
+      } else if (historyFilterTime === 'last7') {
+        cutoff.setDate(cutoff.getDate() - 7);
+      }
+      result = result.filter(n => new Date(n.sentAt) >= cutoff);
+    }
+    return result;
+  }, [notifyHistory, historyFilterType, historyFilterResponse, historyFilterTime]);
 
   const historyStats = useMemo(() => {
-    const counts: Record<string, number> = { all: notifyHistory.length };
-    notifyHistory.forEach(n => { counts[n.type] = (counts[n.type] || 0) + 1; });
-    return counts;
+    const typeCounts: Record<string, number> = { all: notifyHistory.length };
+    const respCounts: Record<string, number> = { all: notifyHistory.length, responded: 0, unresponded: 0, rejected: 0 };
+    notifyHistory.forEach(n => {
+      typeCounts[n.type] = (typeCounts[n.type] || 0) + 1;
+      if (n.respondedIds.length > 0) respCounts.responded++;
+      if (n.rejectedIds.length > 0) respCounts.rejected++;
+      if (n.targetPlayerIds.some(id => !n.respondedIds.includes(id) && !n.rejectedIds.includes(id))) respCounts.unresponded++;
+    });
+    return { type: typeCounts, response: respCounts };
   }, [notifyHistory]);
 
   const sessionOptions = useMemo(() => {
@@ -146,6 +183,7 @@ export default function Roster() {
       targetPlayerIds: currentDraft.targets.map(t => t.id),
       targetPlayerNames: currentDraft.targets.map(t => t.playerName),
       respondedIds: [],
+      rejectedIds: [],
     });
     alert(`${currentDraft.type}已发送给 ${currentDraft.targets.length} 位玩家！`);
     setShowNotifyPanel(false);
@@ -164,7 +202,17 @@ export default function Roster() {
           <h2 className="text-2xl font-bold text-slate-900">名单确认</h2>
           <p className="text-slate-500 mt-1">逐个核对定金、身份证明和到店时间</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          {currentSession && (
+            <button
+              onClick={() => { setNotifyTab('timeline'); setShowNotifyPanel(true); }}
+              className="inline-flex items-center gap-2 px-4 py-2 border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 transition-colors font-medium"
+            >
+              <TrendingUp className="w-4 h-4" />
+              成局进度
+              {timelineEvents.length > 0 && <span className="px-1.5 py-0.5 bg-primary-100 text-primary-700 text-xs rounded-full">{timelineEvents.length}</span>}
+            </button>
+          )}
           {currentSession && (
             <button
               onClick={() => { setNotifyTab('history'); setShowNotifyPanel(true); }}
@@ -374,6 +422,10 @@ export default function Roster() {
             </div>
 
             <div className="flex border-b border-slate-200">
+              <button onClick={() => setNotifyTab('timeline')} className={`px-6 py-2.5 text-sm font-medium ${notifyTab === 'timeline' ? 'text-primary-700 border-b-2 border-primary-500 bg-primary-50/50' : 'text-slate-500 hover:text-slate-700'}`}>
+                <TrendingUp className="w-3.5 h-3.5 inline mr-1" />
+                成局时间线
+              </button>
               <button onClick={() => setNotifyTab('draft')} className={`px-6 py-2.5 text-sm font-medium ${notifyTab === 'draft' ? 'text-primary-700 border-b-2 border-primary-500 bg-primary-50/50' : 'text-slate-500 hover:text-slate-700'}`}>
                 草稿
               </button>
@@ -472,47 +524,186 @@ export default function Roster() {
                 </>
               )}
 
+              {notifyTab === 'timeline' && (
+                <div className="space-y-4">
+                  {paymentFollowup && (paymentFollowup.unpaid > 0 || paymentFollowup.urgent) && (
+                    <div className={`p-4 rounded-xl border ${paymentFollowup.urgent ? 'bg-red-50 border-red-200' : 'bg-orange-50 border-orange-200'}`}>
+                      <h5 className={`text-sm font-semibold flex items-center gap-2 mb-2 ${paymentFollowup.urgent ? 'text-red-800' : 'text-orange-800'}`}>
+                        <AlertCircle className="w-4 h-4" />
+                        下一步操作提醒
+                      </h5>
+                      <div className="space-y-2 text-sm">
+                        {paymentFollowup.urgent && (
+                          <p className="text-red-700">
+                            ⚠️ 退款截止时间：{paymentFollowup.refundDeadline}，还有
+                            <span className="font-bold"> {paymentFollowup.unpaid} </span>
+                            人未付定金，建议立即催款！
+                          </p>
+                        )}
+                        {!paymentFollowup.urgent && paymentFollowup.unpaid > 0 && (
+                          <p className="text-orange-700">
+                            还有 <span className="font-bold">{paymentFollowup.unpaid}</span> 人未付定金
+                            （¥{paymentFollowup.unpaidAmount.toLocaleString()}），
+                            可在开场前统一发送定金提醒。
+                          </p>
+                        )}
+                        {paymentFollowup.unpaidPlayers.length > 0 && (
+                          <div className="flex flex-wrap gap-1 mt-2">
+                            {paymentFollowup.unpaidPlayers.map(name => (
+                              <span key={name} className="px-2 py-0.5 bg-white border border-slate-200 text-xs text-slate-600 rounded">
+                                {name}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {timelineEvents.length === 0 ? (
+                    <div className="py-12 text-center">
+                      <TrendingUp className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                      <p className="text-slate-500">暂无成局进度记录</p>
+                    </div>
+                  ) : (
+                    <div className="relative">
+                      <div className="absolute left-[18px] top-0 bottom-0 w-0.5 bg-slate-200"></div>
+                      <div className="space-y-0">
+                        {timelineEvents.map((event, idx) => {
+                          const eventIcon = {
+                            invite_sent: <Users className="w-3.5 h-3.5" />,
+                            player_responded: event.title.includes('拒绝') ? <UserX className="w-3.5 h-3.5" /> : <UserCheck className="w-3.5 h-3.5" />,
+                            converted_to_reg: <ArrowRight className="w-3.5 h-3.5" />,
+                            deposit_reminder: <DollarSign className="w-3.5 h-3.5" />,
+                            deposit_paid: <CheckCircle className="w-3.5 h-3.5" />,
+                            session_confirmed: <CheckCircle className="w-3.5 h-3.5 text-green-500" />,
+                            session_full: <UserCheck className="w-3.5 h-3.5" />,
+                          }[event.type];
+                          const eventColor = {
+                            invite_sent: 'bg-blue-100 text-blue-600 border-blue-300',
+                            player_responded: event.title.includes('拒绝') ? 'bg-red-100 text-red-600 border-red-300' : 'bg-green-100 text-green-600 border-green-300',
+                            converted_to_reg: 'bg-primary-100 text-primary-600 border-primary-300',
+                            deposit_reminder: 'bg-yellow-100 text-yellow-600 border-yellow-300',
+                            deposit_paid: 'bg-green-100 text-green-600 border-green-300',
+                            session_confirmed: 'bg-green-100 text-green-600 border-green-300',
+                            session_full: 'bg-purple-100 text-purple-600 border-purple-300',
+                          }[event.type];
+                          const isLast = idx === timelineEvents.length - 1;
+                          return (
+                            <div key={event.id} className={`relative flex gap-4 ${isLast ? '' : 'pb-5'}`}>
+                              <div className={`w-9 h-9 rounded-full border-2 flex items-center justify-center flex-shrink-0 bg-white z-10 ${eventColor}`}>
+                                {eventIcon}
+                              </div>
+                              <div className="flex-1 pt-1">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-sm font-medium text-slate-900">{event.title}</span>
+                                  <span className="text-xs text-slate-400">{formatTime(event.time)}</span>
+                                </div>
+                                <p className="text-xs text-slate-500 mt-0.5">{event.description}</p>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {notifyTab === 'history' && (
                 filteredNotifyHistory.length === 0 ? (
                   <div className="py-12 text-center">
                     <History className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-                    <p className="text-slate-500">{historyFilterType === 'all' ? '暂无发送记录' : `暂无${historyFilterType}记录`}</p>
+                    <p className="text-slate-500 mb-3">当前筛选条件下暂无记录</p>
+                    <button
+                      onClick={() => { setHistoryFilterType('all'); setHistoryFilterResponse('all'); setHistoryFilterTime('all'); }}
+                      className="inline-flex items-center gap-1 px-4 py-2 bg-primary-50 text-primary-700 text-sm rounded-lg hover:bg-primary-100 transition-colors font-medium"
+                    >
+                      查看全部记录
+                    </button>
                   </div>
                 ) : (
                   <>
-                    <div className="mb-4 p-3 bg-slate-50 rounded-lg">
-                      <p className="text-xs text-slate-500 mb-2">按通知类型筛选：</p>
-                      <div className="flex flex-wrap gap-2">
-                        {(['all', '成局通知', '补位邀请', '定金提醒'] as const).map(type => (
-                          <button
-                            key={type}
-                            onClick={() => setHistoryFilterType(type)}
-                            className={`px-3 py-1.5 rounded-full text-xs font-medium transition-colors ${
-                              historyFilterType === type
-                                ? 'bg-primary-600 text-white'
-                                : type === 'all'
-                                  ? 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-                                  : type === '成局通知'
-                                    ? 'bg-green-50 text-green-700 border border-green-200 hover:bg-green-100'
-                                    : type === '补位邀请'
-                                      ? 'bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100'
-                                      : 'bg-yellow-50 text-yellow-700 border border-yellow-200 hover:bg-yellow-100'
-                            }`}
-                          >
-                            {type === 'all' ? '全部' : type}
-                            <span className="ml-1 text-[10px] opacity-70">({historyStats[type] || 0})</span>
-                          </button>
-                        ))}
+                    <div className="mb-4 space-y-3">
+                      <div className="p-3 bg-slate-50 rounded-lg">
+                        <p className="text-xs text-slate-500 mb-2">通知类型：</p>
+                        <div className="flex flex-wrap gap-2">
+                          {(['all', '成局通知', '补位邀请', '定金提醒'] as const).map(type => (
+                            <button
+                              key={type}
+                              onClick={() => setHistoryFilterType(type)}
+                              className={`px-3 py-1.5 rounded-full text-xs font-medium transition-colors ${
+                                historyFilterType === type
+                                  ? 'bg-primary-600 text-white'
+                                  : type === 'all'
+                                    ? 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                                    : type === '成局通知'
+                                      ? 'bg-green-50 text-green-700 border border-green-200 hover:bg-green-100'
+                                      : type === '补位邀请'
+                                        ? 'bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100'
+                                        : 'bg-yellow-50 text-yellow-700 border border-yellow-200 hover:bg-yellow-100'
+                              }`}
+                            >
+                              {type === 'all' ? '全部' : type}
+                              <span className="ml-1 text-[10px] opacity-70">({historyStats.type[type] || 0})</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="p-3 bg-slate-50 rounded-lg">
+                        <p className="text-xs text-slate-500 mb-2">回复状态：</p>
+                        <div className="flex flex-wrap gap-2">
+                          {(['all', 'responded', 'unresponded', 'rejected'] as const).map(r => (
+                            <button
+                              key={r}
+                              onClick={() => setHistoryFilterResponse(r)}
+                              className={`px-3 py-1.5 rounded-full text-xs font-medium transition-colors ${
+                                historyFilterResponse === r
+                                  ? 'bg-primary-600 text-white'
+                                  : r === 'all'
+                                    ? 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                                    : r === 'responded'
+                                      ? 'bg-green-50 text-green-700 border border-green-200 hover:bg-green-100'
+                                      : r === 'unresponded'
+                                        ? 'bg-orange-50 text-orange-700 border border-orange-200 hover:bg-orange-100'
+                                        : 'bg-red-50 text-red-700 border border-red-200 hover:bg-red-100'
+                              }`}
+                            >
+                              {r === 'all' ? '全部' : r === 'responded' ? '已确认' : r === 'unresponded' ? '未回应' : '已拒绝'}
+                              <span className="ml-1 text-[10px] opacity-70">({historyStats.response[r] || 0})</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="p-3 bg-slate-50 rounded-lg">
+                        <p className="text-xs text-slate-500 mb-2">发送时间：</p>
+                        <div className="flex flex-wrap gap-2">
+                          {(['all', 'today', 'last3', 'last7'] as const).map(t => (
+                            <button
+                              key={t}
+                              onClick={() => setHistoryFilterTime(t)}
+                              className={`px-3 py-1.5 rounded-full text-xs font-medium transition-colors ${
+                                historyFilterTime === t
+                                  ? 'bg-primary-600 text-white'
+                                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                              }`}
+                            >
+                              {t === 'all' ? '全部时间' : t === 'today' ? '今天' : t === 'last3' ? '近3天' : '近7天'}
+                            </button>
+                          ))}
+                        </div>
                       </div>
                     </div>
                     <div className="space-y-4">
                     {filteredNotifyHistory.map(record => {
-                      const unresponded = record.targetPlayerIds.filter(id => !record.respondedIds.includes(id));
+                      const confirmed = record.respondedIds.length;
+                      const rejected = record.rejectedIds.length;
+                      const unresponded = record.targetPlayerIds.length - confirmed - rejected;
                       return (
                         <div key={record.id} className="p-4 bg-white border border-slate-200 rounded-xl">
                           <div className="flex items-start justify-between mb-3">
                             <div>
-                              <div className="flex items-center gap-2">
+                              <div className="flex items-center gap-2 flex-wrap">
                                 <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${
                                   record.type === '成局通知' ? 'bg-green-100 text-green-700' :
                                   record.type === '补位邀请' ? 'bg-blue-100 text-blue-700' :
@@ -524,12 +715,14 @@ export default function Roster() {
                             </div>
                             <div className="text-right flex-shrink-0">
                               <p className="text-xs text-slate-500">
-                                <span className="font-medium text-green-600">{record.respondedIds.length}</span>
+                                <span className="font-medium text-green-600">{confirmed}</span>
+                                <span className="text-slate-400"> / </span>
+                                <span className="font-medium text-red-500">{rejected}</span>
                                 <span className="text-slate-400"> / </span>
                                 <span className="font-medium text-slate-700">{record.targetPlayerIds.length}</span>
-                                <span className="ml-1">已回复</span>
+                                <span className="ml-1">确认/拒绝/总计</span>
                               </p>
-                              {unresponded.length > 0 && <p className="text-xs text-orange-500 mt-0.5">{unresponded.length}人未回应</p>}
+                              {unresponded > 0 && <p className="text-xs text-orange-500 mt-0.5">{unresponded}人未回应</p>}
                             </div>
                           </div>
 
@@ -542,24 +735,37 @@ export default function Roster() {
                             <div className="flex flex-wrap gap-1.5">
                               {record.targetPlayerNames.map((name, idx) => {
                                 const pid = record.targetPlayerIds[idx];
-                                const responded = record.respondedIds.includes(pid);
+                                const isConfirmed = record.respondedIds.includes(pid);
+                                const isRejected = record.rejectedIds.includes(pid);
                                 return (
                                   <div key={pid} className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs border">
-                                    {responded ? (
+                                    {isConfirmed ? (
                                       <>
                                         <CheckCircle className="w-3 h-3 text-green-500" />
-                                        <span className="text-green-700 bg-green-50">{name} 已回应</span>
+                                        <span className="text-green-700 bg-green-50">{name} 已确认</span>
+                                      </>
+                                    ) : isRejected ? (
+                                      <>
+                                        <XCircle className="w-3 h-3 text-red-500" />
+                                        <span className="text-red-700 bg-red-50">{name} 已拒绝</span>
                                       </>
                                     ) : (
                                       <>
                                         <Clock className="w-3 h-3 text-orange-400" />
                                         <span className="text-orange-700 bg-orange-50">{name} 未回应</span>
                                         <button
-                                          onClick={() => markNotifyResponded(record.id, pid)}
-                                          className="ml-1 px-1.5 py-0.5 text-[10px] bg-white border border-slate-200 text-slate-600 rounded hover:bg-slate-50"
-                                          title="模拟已回复"
+                                          onClick={() => markNotifyResponded(record.id, pid, 'confirmed')}
+                                          className="ml-1 px-1.5 py-0.5 text-[10px] bg-green-50 border border-green-200 text-green-700 rounded hover:bg-green-100"
+                                          title="模拟确认"
                                         >
-                                          标记
+                                          确认
+                                        </button>
+                                        <button
+                                          onClick={() => markNotifyResponded(record.id, pid, 'rejected')}
+                                          className="ml-0.5 px-1.5 py-0.5 text-[10px] bg-red-50 border border-red-200 text-red-700 rounded hover:bg-red-100"
+                                          title="模拟拒绝"
+                                        >
+                                          拒绝
                                         </button>
                                       </>
                                     )}
@@ -602,6 +808,23 @@ export default function Roster() {
                     确认发送 ({currentDraft?.targets.length || 0}人)
                   </button>
                 </div>
+              </div>
+            )}
+
+            {notifyTab === 'timeline' && (
+              <div className="p-4 border-t border-slate-200 flex items-center justify-between bg-slate-50">
+                <button
+                  onClick={() => { setNotifyTab('draft'); }}
+                  className="px-4 py-2 border border-slate-300 text-slate-700 rounded-lg hover:bg-white transition-colors text-sm font-medium"
+                >
+                  去发通知
+                </button>
+                <button
+                  onClick={() => { setShowNotifyPanel(false); }}
+                  className="ml-2 px-4 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700 transition-colors text-sm font-medium"
+                >
+                  关闭
+                </button>
               </div>
             )}
 
