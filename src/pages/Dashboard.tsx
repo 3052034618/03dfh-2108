@@ -59,7 +59,7 @@ export default function Dashboard() {
   const detailSession = detailSessionId ? sessions.find(s => s.id === detailSessionId) : null;
   const detailFilling = detailSessionId ? getRoleFillingInfo(detailSessionId) : [];
   const detailRegs = detailSessionId ? getRegistrationsBySession(detailSessionId) : [];
-  const detailConfirmed = detailRegs.filter(r => r.status === '已确认' || r.status === '已付定金' || r.status === '候补');
+  const detailConfirmed = detailRegs.filter(r => r.status === '待确认' || r.status === '已确认' || r.status === '已付定金' || r.status === '候补');
   const detailUnassigned = detailConfirmed.filter(r => !r.assignedRole);
   const detailInviteRecords = detailSessionId ? getInviteRecordsBySession(detailSessionId) : [];
 

@@ -48,11 +48,22 @@ export default function Roster() {
   const [selectedNotifyType, setSelectedNotifyType] = useState<NotifyType>('成局通知');
   const [showPreview, setShowPreview] = useState(false);
   const [notifyTab, setNotifyTab] = useState<'draft' | 'history'>('draft');
+  const [historyFilterType, setHistoryFilterType] = useState<NotifyType | 'all'>('all');
 
   const currentSession = sessionId ? getSessionById(sessionId) : null;
   const registrations = sessionId ? getRegistrationsBySession(sessionId) : [];
   const confirmedCount = sessionId ? getConfirmedCount(sessionId) : 0;
   const notifyHistory = sessionId ? getNotifyRecordsBySession(sessionId) : [];
+  const filteredNotifyHistory = useMemo(() => {
+    if (historyFilterType === 'all') return notifyHistory;
+    return notifyHistory.filter(n => n.type === historyFilterType);
+  }, [notifyHistory, historyFilterType]);
+
+  const historyStats = useMemo(() => {
+    const counts: Record<string, number> = { all: notifyHistory.length };
+    notifyHistory.forEach(n => { counts[n.type] = (counts[n.type] || 0) + 1; });
+    return counts;
+  }, [notifyHistory]);
 
   const sessionOptions = useMemo(() => {
     return sessions.sort((a, b) => a.date.localeCompare(b.date));
@@ -462,14 +473,40 @@ export default function Roster() {
               )}
 
               {notifyTab === 'history' && (
-                notifyHistory.length === 0 ? (
+                filteredNotifyHistory.length === 0 ? (
                   <div className="py-12 text-center">
                     <History className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-                    <p className="text-slate-500">暂无发送记录</p>
+                    <p className="text-slate-500">{historyFilterType === 'all' ? '暂无发送记录' : `暂无${historyFilterType}记录`}</p>
                   </div>
                 ) : (
-                  <div className="space-y-4">
-                    {notifyHistory.map(record => {
+                  <>
+                    <div className="mb-4 p-3 bg-slate-50 rounded-lg">
+                      <p className="text-xs text-slate-500 mb-2">按通知类型筛选：</p>
+                      <div className="flex flex-wrap gap-2">
+                        {(['all', '成局通知', '补位邀请', '定金提醒'] as const).map(type => (
+                          <button
+                            key={type}
+                            onClick={() => setHistoryFilterType(type)}
+                            className={`px-3 py-1.5 rounded-full text-xs font-medium transition-colors ${
+                              historyFilterType === type
+                                ? 'bg-primary-600 text-white'
+                                : type === 'all'
+                                  ? 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                                  : type === '成局通知'
+                                    ? 'bg-green-50 text-green-700 border border-green-200 hover:bg-green-100'
+                                    : type === '补位邀请'
+                                      ? 'bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100'
+                                      : 'bg-yellow-50 text-yellow-700 border border-yellow-200 hover:bg-yellow-100'
+                            }`}
+                          >
+                            {type === 'all' ? '全部' : type}
+                            <span className="ml-1 text-[10px] opacity-70">({historyStats[type] || 0})</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="space-y-4">
+                    {filteredNotifyHistory.map(record => {
                       const unresponded = record.targetPlayerIds.filter(id => !record.respondedIds.includes(id));
                       return (
                         <div key={record.id} className="p-4 bg-white border border-slate-200 rounded-xl">
@@ -535,6 +572,7 @@ export default function Roster() {
                       );
                     })}
                   </div>
+                  </>
                 )
               )}
             </div>

@@ -206,6 +206,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }),
       };
     }));
+
+    if (status === '已确认' || status === '已拒绝') {
+      setNotifyRecords(prev => prev.map(n => {
+        if (n.sessionId !== sessionId) return n;
+        if (n.type !== '补位邀请') return n;
+        if (!n.targetPlayerIds.includes(playerId)) return n;
+        if (n.respondedIds.includes(playerId)) return n;
+        return { ...n, respondedIds: [...n.respondedIds, playerId] };
+      }));
+    }
   }, []);
 
   const convertWaitlistToRegistration = useCallback((playerId: string, sessionId: string, assignedRole?: RoleType) => {
@@ -214,6 +224,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     const session = sessions.find(s => s.id === sessionId);
     if (!session) return undefined;
+
+    const existingReg = registrations.find(r => r.fromWaitlistId === playerId && r.sessionId === sessionId);
+    if (existingReg) {
+      updateWaitlistInviteStatus(playerId, sessionId, '已确认', assignedRole);
+      if (assignedRole && existingReg.assignedRole !== assignedRole) {
+        setRegistrations(prev => prev.map(r => r.id === existingReg.id ? { ...r, assignedRole } : r));
+        return { ...existingReg, assignedRole };
+      }
+      return existingReg;
+    }
 
     updateWaitlistInviteStatus(playerId, sessionId, '已确认', assignedRole);
 
@@ -233,7 +253,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
     setRegistrations(prev => [...prev, newReg]);
     return newReg;
-  }, [waitlist, sessions, updateWaitlistInviteStatus]);
+  }, [waitlist, sessions, registrations, updateWaitlistInviteStatus]);
 
   const addNotifyRecord = useCallback((record: Omit<NotifyRecord, 'id' | 'sentAt'>) => {
     const newRecord: NotifyRecord = {
@@ -245,12 +265,36 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const markNotifyResponded = useCallback((notifyId: string, playerId: string) => {
+    const notifyRecord = notifyRecords.find(r => r.id === notifyId);
+    if (!notifyRecord) return;
+
     setNotifyRecords(prev => prev.map(r => {
       if (r.id !== notifyId) return r;
       if (r.respondedIds.includes(playerId)) return r;
       return { ...r, respondedIds: [...r.respondedIds, playerId] };
     }));
-  }, []);
+
+    if (notifyRecord.type === '补位邀请') {
+      const waitlistPlayer = waitlist.find(p => p.id === playerId);
+      if (waitlistPlayer) {
+        const hasInvite = waitlistPlayer.invitedSessions.some(r => r.sessionId === notifyRecord.sessionId);
+        if (hasInvite) {
+          setWaitlist(prev => prev.map(p => {
+            if (p.id !== playerId) return p;
+            return {
+              ...p,
+              invitedSessions: p.invitedSessions.map(r => {
+                if (r.sessionId !== notifyRecord.sessionId) return r;
+                if (r.status === '已确认' || r.status === '已拒绝') return r;
+                const now = new Date().toISOString();
+                return { ...r, status: '已确认' as const, respondedAt: now };
+              }),
+            };
+          }));
+        }
+      }
+    }
+  }, [notifyRecords, waitlist]);
 
   const getSessionById = useCallback((id: string) => {
     return sessions.find(s => s.id === id);
@@ -281,7 +325,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const getRoleFillingInfo = useCallback((sessionId: string) => {
     const session = sessions.find(s => s.id === sessionId);
     if (!session) return [];
-    const regs = registrations.filter(r => r.sessionId === sessionId && (r.status === '已确认' || r.status === '已付定金' || r.status === '候补'));
+    const regs = registrations.filter(r => r.sessionId === sessionId && (r.status === '待确认' || r.status === '已确认' || r.status === '已付定金' || r.status === '候补'));
 
     const assignedRegs = regs.filter(r => r.assignedRole);
     const unassignedRegs = regs.filter(r => !r.assignedRole);
